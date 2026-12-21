@@ -228,6 +228,32 @@ test('in-game chat from someone with a long name still shows the message', { ski
   assert.ok(w >= 40, `message squeezed to ${w}px`);
 }));
 
+// Everyone picks up a few power-ups (as they would mid-round).
+const withPowerups = page => page.evaluate(() => {
+  const real = updateScoreboard;
+  window.updateScoreboard = ps => real(ps.map(p => ({ ...p, bombRange: 3, maxBombs: 3, speed: 2, hasKick: true })));
+});
+
+for (const [label, device] of [
+  ['phone landscape', () => devices['iPhone 13 landscape']],
+  ['small phone', () => devices['iPhone SE']]
+]) {
+  test(`${label}: picking up power-ups does not grow the header or shrink the board`, { skip: SKIP }, scenario(async ({ server, open }) => {
+    const { page } = await roundWith(open, server, device(), ['Dan', 'Jer', 'Adam']);
+    const measure = () => page.evaluate(() => ({
+      board: [canvas.getBoundingClientRect().width, canvas.getBoundingClientRect().height],
+      entries: [...document.querySelectorAll('.score-entry')].map(e => Math.round(e.getBoundingClientRect().height))
+    }));
+    const before = await measure();
+    await withPowerups(page);
+    await page.waitForFunction(() => document.querySelectorAll('.score-badges > *').length >= 16);
+    await sleep(150);
+    const after = await measure();
+    assert.ok(after.entries.every(h => h <= 34), 'scoreboard entries grew extra lines: ' + after.entries);
+    if (label === 'phone landscape') assert.deepEqual(after.board, before.board, 'the board shrank');
+  }));
+}
+
 // ─────────────────────────────────────────────── refresh / reconnect / "limbo"
 
 test('refreshing in the lobby puts you straight back in your seat', { skip: SKIP }, scenario(async ({ server, open }) => {

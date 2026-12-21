@@ -757,11 +757,12 @@ button:active { transform: scale(0.95); }
   white-space: nowrap;
 }
 
-/* Powerup badges */
+/* Powerup badges — always one line: wrapping made the header (and so the
+   board) change size every time someone picked something up */
 .score-badges {
   display: flex;
   gap: 2px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
 }
 
@@ -1176,6 +1177,7 @@ button:active { transform: scale(0.95); }
   }
   #game-header.crowded .score-entry { font-size: 0.72rem; padding: 2px 5px; gap: 3px; }
   #game-header.crowded .score-sprite { width: 20px; height: 20px; }
+  #game-header.crowded .pu-badge-icon-standalone { width: 16px; height: 16px; }
   #game-header.crowded .score-stats { display: none; }
   #game-header.crowded .score-name { max-width: 56px; }
 
