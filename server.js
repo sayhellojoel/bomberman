@@ -818,7 +818,9 @@ function tryMove(id, p, dir) {
 //      instead of stopping dead against the wall beside it.
 function beginStep(id, p, now) {
   if (p.curse === 'autoSpeed') {
-    // Out of control: lurch in a random direction
+    // Out of control: lurch in a random direction. A press made meanwhile is
+    // dropped, not saved up to fire when the curse wears off.
+    p.tapDir = null;
     return tryMove(id, p, DIR_NAMES[Math.floor(Math.random() * DIR_NAMES.length)]);
   }
 

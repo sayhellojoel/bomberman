@@ -557,3 +557,22 @@ test('rules: a bomb kicked into a burning tile goes off there instead of sliding
   assert.ok(furthest <= 4, `the bomb slid through the fire to x=${furthest}`);
   assert.ok(g.ev('explosions.some(e => e.x === 5 && e.y === 3)'), 'it exploded on the burning tile');
 });
+
+test('rules: a direction tapped while the autoSpeed curse has control is not replayed when the curse wears off', () => {
+  const g = loadGame().start(2);
+  g.setRandom(() => 0.3); // the curse always lurches 'down' (column x=7 is open floor all the way)
+  g.ev(`(() => {
+    const a = players[playerOrder[0]]; a.x = a.targetX = 7; a.y = a.targetY = 5;
+    a.curse = 'autoSpeed'; a.curseTimer = 0.5;
+  })()`);
+  g.input(0, { action: 'dir', dir: 'up' });
+  g.input(0, { action: 'dir', dir: null });
+  for (let i = 0; i < 120 && g.player(0).curse; i++) g.tick();
+  assert.equal(g.player(0).curse, null);
+  // Whatever step the curse had started may finish, but nothing new should begin.
+  const p = g.player(0);
+  const restAt = p.moving ? [p.targetX, p.targetY] : [p.x, p.y];
+  g.seconds(1);
+  const q = g.player(0);
+  assert.deepEqual([q.x, q.y, q.moving], [...restAt, false], 'moved on its own after the curse ended');
+});
