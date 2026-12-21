@@ -620,3 +620,125 @@ test('http: the home-screen icons are real PNGs that load', withServer(async ser
     assert.equal(res.headers['content-type'], 'image/png', src);
   }
 }));
+
+// ─────────────────────────────────────────────────── follow-ups from review
+
+test('rules: a dead player leaving just as the round is decided does not turn the win into a draw', () => {
+  const g = loadGame().start(2);
+  // Someone is queued, watching.
+  g.ev('handleJoin')({ readyState: 0, send() {} }, { v: 2, name: 'Watcher', deviceId: 'sim-watcher' });
+  assert.equal(g.ev('waitingOrder.length'), 1);
+  const [a, b] = g.ev('playerOrder.slice()');
+  g.ev(`players['${b}'].alive = false`);
+  g.tick();                                  // round is now decided; the 100ms settle is running
+  assert.ok(g.ev('roundEndTimer'), 'settle timer should be pending');
+  g.ev(`removeMember('${b}')`);              // the dead player quits inside that window
+  g.tick(12);
+  const end = g.ev('lastRoundEnd');
+  assert.equal(g.ev('phase'), 'roundEnd');
+  assert.equal(end.draw, false, 'the survivor was robbed of the win');
+  assert.equal(end.winner.id, a);
+});
+
+test('rules: bombs going off together stop at the same soft block (a chain does not burn the item it just uncovered)', () => {
+  // Row 1 of the default map is open floor from x=1 to x=13 once cleared.
+  const layout = `(() => {
+    grid[1][7] = 'B'; grid[1][9] = 'B';
+    const far = players[playerOrder[0]]; far.x = far.targetX = 1; far.y = far.targetY = 11;
+    const far2 = players[playerOrder[1]]; far2.x = far2.targetX = 13; far2.y = far2.targetY = 11;
+    bombs.push({ x: 3, y: 1, owner: 'nobody', timer: 0.001, range: 8 });   // A — its blast reaches B
+    bombs.push({ x: 5, y: 1, owner: 'nobody', timer: 3,     range: 8 });   // B — chained by A
+  })()`;
+
+  // Every broken block drops an item:
+  let g = loadGame().start(2);
+  g.ev('itemDropRate = 1');
+  g.setRandom(() => 0.01);
+  g.ev(layout);
+  g.tick();
+  assert.equal(g.ev('bombs.length'), 0, 'both bombs went off');
+  assert.equal(g.ev('grid[1][7]'), '_', 'first block broken');
+  assert.equal(g.ev('grid[1][9]'), 'B', 'the block behind it must survive');
+  assert.ok(g.ev('powerups.some(p => p.x === 7 && p.y === 1)'), 'the item it dropped was burnt by the same chain');
+
+  // No items: the second block must still be standing.
+  g = loadGame().start(2);
+  g.ev('itemDropRate = 0');
+  g.ev(layout);
+  g.tick();
+  assert.equal(g.ev('grid[1][7]'), '_');
+  assert.equal(g.ev('grid[1][9]'), 'B', 'a chain reaction broke two blocks in a row');
+
+  // …but the next blast along, on a later tick, does reach it.
+  g.ev(`bombs.push({ x: 5, y: 1, owner: 'nobody', timer: 0.001, range: 8 })`);
+  g.seconds(1);
+  assert.equal(g.ev('grid[1][9]'), '_');
+});
+
+test('a boot sticks even if the player was offline when it happened', withServer(async server => {
+  const a = new Client(server, 'Ann'), b = new Client(server, 'Bob');
+  await a.enter(); await b.enter();
+  // Bob's phone is asleep: the socket is still open but he never hears the boot.
+  a.send({ type: 'boot', targetId: b.id });
+  await a.untilLobby(l => l.players.length === 1);
+
+  // The phone wakes and the app reconnects by itself.
+  const b2 = new Client(server, 'Bob', { deviceId: b.deviceId });
+  await b2.connect();
+  const told = b2.next('booted');
+  b2.join({ auto: true });
+  assert.equal((await told).by, 'Ann');
+  await sleep(150);
+  assert.equal(a.lobby.players.length, 1, 'booted player drifted back in on their own');
+  // …and again, however often it retries.
+  const again = b2.next('booted');
+  b2.join({ auto: true });
+  await again;
+
+  // Pressing Join themselves is allowed — a boot is not a ban.
+  const joined = b2.next('joined');
+  b2.join({ auto: false });
+  await joined;
+  await a.untilLobby(l => l.players.length === 2);
+  // And after that their reconnects are ordinary reconnects again.
+  const b3 = new Client(server, 'Bob', { deviceId: b.deviceId });
+  await b3.connect();
+  const back = b3.next('joined');
+  b3.join({ auto: true });
+  await back;
+}));
+
+test('everyone in a round is told who is queued, so a stuck spectator can be booted', withServer(async server => {
+  const [a, b] = await startRound(server, ['Ann', 'Bob']);
+  const told = a.waitFor(m => m.type === 'queue' && m.waiting.length === 1);
+  const w = new Client(server, 'Wes');
+  await w.enter();
+  const q = await told;
+  assert.deepEqual(q.waiting.map(p => [p.id, p.name]), [[w.id, 'Wes']]);
+
+  const emptied = a.waitFor(m => m.type === 'queue' && m.waiting.length === 0);
+  const booted = w.next('booted');
+  b.send({ type: 'boot', targetId: w.id });
+  await booted;
+  await emptied;
+}));
+
+test('a client "ping" is answered', withServer(async server => {
+  const a = new Client(server, 'Ann');
+  await a.connect();
+  const pong = a.next('pong');
+  a.send({ type: 'ping' });
+  await pong;
+}));
+
+test('http: a revalidated image keeps its cache window', withServer(async server => {
+  const first = await get(server.http + '/8%20bit%20originals/Adam.png');
+  assert.match(first.headers['cache-control'], /max-age=300/);
+  const again = await new Promise((resolve, reject) => {
+    const u = new URL(server.http + '/8%20bit%20originals/Adam.png');
+    http.get({ host: u.hostname, port: u.port, path: u.pathname, headers: { 'If-None-Match': first.headers.etag } },
+      res => { res.resume(); resolve(res); }).on('error', reject);
+  });
+  assert.equal(again.statusCode, 304);
+  assert.match(again.headers['cache-control'], /max-age=300/);
+}));

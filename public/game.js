@@ -258,6 +258,7 @@ let reconnectTimer = null;
 let reconnectDelay = 400;
 let connectStartedAt = 0;
 let lastMsgAt = 0;       // when the server was last heard from
+let msgCount = 0;        // how many messages have arrived (any socket)
 let lastJoinSentAt = 0;
 let lastSyncSentAt = 0;
 let joinTimeout = null;
@@ -300,6 +301,7 @@ function connect() {
   sock.onmessage = (event) => {
     if (ws !== sock) return;
     lastMsgAt = Date.now();
+    msgCount++;
     let msg;
     try { msg = JSON.parse(event.data); } catch (e) { return; }
     if (msg && typeof msg === 'object') handleMessage(msg);
@@ -322,11 +324,19 @@ function onConnectionLost() {
   scheduleReconnect();
 }
 
+// A page nobody is looking at does not reconnect by itself; it does so the
+// moment it is looked at again (onResume). Otherwise a forgotten background tab
+// — which shares this device's id — could wake up and take the seat away from
+// the app the player is actually using.
+function pageHidden() {
+  return document.visibilityState === 'hidden';
+}
+
 function scheduleReconnect() {
   if (reconnectTimer || !wantJoined) return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    if (wantJoined) connect();
+    if (wantJoined && !pageHidden()) connect();
   }, reconnectDelay);
   reconnectDelay = Math.min(Math.round(reconnectDelay * 1.7), 3000);
 }
@@ -334,6 +344,11 @@ function scheduleReconnect() {
 function send(msg) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
 }
+
+// manualJoin: the player pressed Join themselves (as opposed to this page
+// reconnecting or resuming on its own). The server uses it to keep someone who
+// was booted while offline from drifting back in automatically.
+let manualJoin = false;
 
 function sendJoin() {
   const id = loadIdentity();
@@ -343,7 +358,8 @@ function sendJoin() {
     type: 'join', v: PROTOCOL,
     name: id.name || spriteLabel(id.sprite),
     deviceId: getDeviceId(),
-    sprite: id.sprite
+    sprite: id.sprite,
+    auto: !manualJoin
   });
   return true;
 }
@@ -357,6 +373,7 @@ function requestSync() {
 }
 
 function setConnBanner(show) {
+  if (show) connBanner.textContent = myId ? 'Reconnecting…' : 'Connecting…';
   connBanner.style.display = show ? 'block' : 'none';
 }
 
@@ -371,7 +388,7 @@ setInterval(() => {
   // not the server's silence; give it a fresh window.
   if (now - lastWatchdogAt > 4000) lastMsgAt = now;
   lastWatchdogAt = now;
-  if (!wantJoined) return;
+  if (!wantJoined || pageHidden()) return;
   if (!ws) {
     if (!reconnectTimer) connect();
   } else if (ws.readyState === 1 && now - lastMsgAt > SERVER_SILENCE_MS) {
@@ -393,11 +410,10 @@ function onResume() {
   if (ws.readyState !== 1) return;
   // Looks open — prove it. If nothing comes back, it isn't.
   const sock = ws;
-  const sentAt = Date.now();
-  lastSyncSentAt = sentAt;
-  send({ type: 'sync' });
+  const heardBefore = msgCount;
+  send({ type: 'ping' });
   setTimeout(() => {
-    if (ws === sock && wantJoined && lastMsgAt <= sentAt) {
+    if (ws === sock && wantJoined && msgCount === heardBefore) {
       setConnBanner(true);
       connect();
     }
@@ -433,6 +449,7 @@ function handleMessage(msg) {
       break;
 
     case 'ping':
+    case 'pong':
       break; // only here to show the server is alive (see the watchdog above)
 
     case 'joined':
@@ -479,6 +496,12 @@ function handleMessage(msg) {
       updateSpectatorBanner();
       break;
 
+    case 'queue':
+      // Who is waiting to play, while a round is on (the lobby has its own list)
+      gameQueue = Array.isArray(msg.waiting) ? msg.waiting : [];
+      if (quitModal.style.display !== 'none') renderBootList();
+      break;
+
     case 'chat':
       msg.at = Date.now();
       chatHistory.push(msg);
@@ -509,6 +532,7 @@ function handleMessage(msg) {
 function becameMember(id, spectating) {
   myId = id;
   isSpectating = spectating;
+  manualJoin = false; // from here on, any join this page sends is a reconnect
   setConnBanner(false);
   clearTimeout(joinTimeout);
   joinBtn.disabled = false;
@@ -578,6 +602,9 @@ function showLobby(msg) {
     // sit on a lobby we're not part of.
     setHtml(playerList, '<p class="waiting-label">Reconnecting…</p>');
     rejoinSoon();
+    // rejoinSoon is rate-limited; make sure the ask does go out.
+    setTimeout(() => { if (wantJoined && inLobby && !myId) rejoinSoon(); }, 1700);
+    myId = null;
     return;
   }
 
@@ -880,6 +907,8 @@ function showRoundEnd(msg) {
   hideDiedOverlay(); // clear the in-game overlay — round-end handles it from here
   quitModal.style.display = 'none';
   releaseAllInput();
+  if (timerInterval) clearInterval(timerInterval); // the clock stops with the round
+  timerInterval = null;
 
   // If the local player died this round, show "You died!" inside the round-end overlay
   // so both messages stay visible together for the full round-end screen
@@ -935,16 +964,20 @@ function openQuitModal() {
 function closeQuitModal() { quitModal.style.display = 'none'; }
 
 // Everyone else in the round, each with a Boot button.
+let gameQueue = []; // spectators waiting for a place, as last told by the server
 function renderBootList() {
   const section = document.getElementById('quitBootSection');
   const list = document.getElementById('quitBootList');
-  const others = gameState ? gameState.players.filter(p => p.id !== myId) : [];
-  section.style.display = others.length ? 'block' : 'none';
-  setHtml(list, others.map(p =>
+  const playing = gameState ? gameState.players.filter(p => p.id !== myId) : [];
+  const watching = gameQueue.filter(p => p.id !== myId);
+  section.style.display = playing.length + watching.length ? 'block' : 'none';
+  const row = (p, status) =>
     `<div class="boot-row">${playerThumb(p)}<span class="player-name">${escapeHtml(p.name)}</span>` +
-    `<span class="boot-status">${p.connected === false ? 'offline' : (p.alive ? '' : 'out')}</span>` +
-    `<button type="button" class="boot-row-btn" data-boot="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}">Boot</button></div>`
-  ).join(''));
+    `<span class="boot-status">${status}</span>` +
+    `<button type="button" class="boot-row-btn" data-boot="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}">Boot</button></div>`;
+  setHtml(list,
+    playing.map(p => row(p, p.connected === false ? 'offline' : (p.alive ? '' : 'out'))).join('') +
+    watching.map(p => row(p, 'watching')).join(''));
 }
 
 let bootTarget = null;
@@ -1006,6 +1039,7 @@ function resizeCanvas() {
     canvas.height = h;
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
+    drawFrame(performance.now()); // don't leave a blank board until the next frame
   }
 }
 
@@ -1127,8 +1161,11 @@ function updateRenderPositions(now) {
 // --- Rendering ---
 function render(now) {
   requestAnimationFrame(render);
+  drawFrame(typeof now === 'number' ? now : performance.now());
+}
+
+function drawFrame(now) {
   if (inLobby || !gameState || !gameState.grid) return;
-  if (typeof now !== 'number') now = performance.now();
 
   updateRenderPositions(now);
 
@@ -1461,6 +1498,19 @@ const DIR_KEYS = {
 };
 const OPPOSITE = { up: 'down', down: 'up', left: 'right', right: 'left' };
 
+// WASD by where the keys are, not what they type, so it works on AZERTY,
+// Cyrillic and the like. Returns the DIR_KEYS name for a key event, or null.
+const CODE_KEYS = {
+  KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd',
+  ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright'
+};
+function moveKey(e) {
+  if (e.code && CODE_KEYS[e.code]) return CODE_KEYS[e.code];
+  if (e.code) return null; // a known physical key that isn't a movement key
+  const key = (e.key || '').toLowerCase(); // very old browsers: no e.code
+  return DIR_KEYS[key] ? key : null;
+}
+
 const heldKeys = [];  // direction keys currently down, oldest first
 let touchDir = null;  // direction from the joystick / d-pad
 let sentDir = null;   // what the server was last told
@@ -1533,17 +1583,17 @@ document.addEventListener('keydown', (e) => {
   // Don't intercept keypresses while typing a chat message
   if (isTyping() || e.ctrlKey || e.metaKey || e.altKey) return;
 
-  const key = (e.key || '').toLowerCase();
+  const key = moveKey(e);
 
   // Bomb
-  if (key === ' ' || key === 'spacebar') {
+  if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar') {
     e.preventDefault();
     if (!e.repeat) dropBomb();
     return;
   }
 
   // Movement
-  if (DIR_KEYS[key]) {
+  if (key) {
     e.preventDefault();
     if (!heldKeys.includes(key)) {
       heldKeys.push(key);
@@ -1553,7 +1603,13 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('keyup', (e) => {
-  const i = heldKeys.indexOf((e.key || '').toLowerCase());
+  // macOS never reports the key-up of a key released while Cmd is down, so
+  // when Cmd itself comes up, assume everything did.
+  if (e.key === 'Meta') {
+    if (heldKeys.length) { heldKeys.length = 0; pushInput(); }
+    return;
+  }
+  const i = heldKeys.indexOf(moveKey(e));
   if (i !== -1) {
     heldKeys.splice(i, 1);
     pushInput();
@@ -1856,10 +1912,14 @@ applyControlType();
   dpad.addEventListener('touchmove', (e) => {
     if (controlType !== 'dpad') return;
     e.preventDefault();
+    const box = dpad.getBoundingClientRect();
     for (const t of e.changedTouches) {
       const dir = dirAt(t.clientX, t.clientY);
-      if (dir) startDir(t.identifier, dir);
-      else if (activeTouches.has(t.identifier)) endTouch(t.identifier); // slid off the pad
+      if (dir) { startDir(t.identifier, dir); continue; }
+      // Between two buttons (the gaps, the empty corners): keep the direction
+      // it had. Only a finger that has left the pad altogether lets go.
+      const inside = t.clientX >= box.left && t.clientX <= box.right && t.clientY >= box.top && t.clientY <= box.bottom;
+      if (!inside && activeTouches.has(t.identifier)) endTouch(t.identifier);
     }
   }, { passive: false });
 
@@ -1951,6 +2011,7 @@ function startJoining() {
 
 joinBtn.addEventListener('click', () => {
   if (joinBtn.disabled || !selectedSprite) return;
+  manualJoin = true;
   saveIdentity({
     name: nameInput.value.trim() || spriteLabel(selectedSprite) || 'Player',
     sprite: selectedSprite

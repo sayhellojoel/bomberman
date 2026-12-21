@@ -841,3 +841,143 @@ test('a replaced sprite image reaches players who already have the old one', { s
     fs.rmSync(file, { force: true });
   }
 });
+
+// ─────────────────────────────────────────────────── follow-ups from review
+
+// Pretend the page went to the background / came back.
+const setVisibility = (page, state) => page.evaluate(s => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => s === 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, state);
+
+test('booted while the phone was asleep: on waking it is told, and does not drift back in', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await joinAs(page, 'Joel');
+  const id = (await view(page)).myId;
+  const dan = new Client(server, 'Dan'); await dan.enter();
+
+  // The phone sleeps: the page never hears another thing from this socket.
+  await page.evaluate(() => { ws.onmessage = null; });
+  dan.send({ type: 'boot', targetId: id });
+  await dan.untilLobby(l => l.players.length === 1);
+  assert.equal((await view(page)).lobbyRoom, true, 'page has no idea yet');
+
+  // It wakes; the dead socket is replaced and the app tries to pick up where it was.
+  await page.evaluate(() => connect());
+  await page.waitForFunction(() => joinNotice.style.display !== 'none', null, { timeout: 5000 });
+  const v = await view(page);
+  assert.ok(v.join && !v.wantJoined);
+  assert.match(v.notice, /Dan booted you/);
+  await sleep(1500);
+  assert.equal(dan.lobby.players.length, 1, 'booted player came back by themselves');
+
+  // Their own tap on Join gets them back in.
+  await page.click('#joinBtn');
+  await page.waitForFunction(() => !!myId && getComputedStyle(lobbyInfo).display !== 'none');
+  await dan.untilLobby(l => l.players.length === 2);
+}));
+
+test('the in-round boot list includes people waiting in the queue', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const wes = new Client(server, 'Wes'); await wes.enter();
+  await page.waitForFunction(() => gameQueue.length === 1);
+  await page.tap('#quitBtn');
+  await page.waitForSelector('#quitBootList [data-name="Wes"]');
+  assert.match(await page.textContent('#quitBootList'), /Wes\s*watching/);
+  const booted = wes.next('booted');
+  await page.click('#quitBootList [data-name="Wes"]');
+  await page.tap('#bootConfirm');
+  await booted;
+  await page.waitForFunction(() => gameQueue.length === 0);
+}));
+
+test('a page in the background does not reconnect (and take the seat) until it is looked at', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await joinAs(page, 'Joel');
+  const id = (await view(page)).myId;
+  const dan = new Client(server, 'Dan'); await dan.enter();
+
+  await setVisibility(page, 'hidden');
+  await page.evaluate(() => ws.close());
+  await dan.untilLobby(l => l.players.length === 1);
+  await sleep(2500); // several reconnect intervals
+  assert.equal(await page.evaluate(() => ws === null || ws.readyState > 1), true, 'hidden page reconnected by itself');
+  assert.equal(dan.lobby.players.length, 1);
+
+  await setVisibility(page, 'visible');
+  await page.waitForFunction(() => ws && ws.readyState === 1 && !!myId && connBanner.style.display === 'none');
+  await dan.untilLobby(l => l.players.length === 2);
+  assert.equal((await view(page)).myId, id);
+}));
+
+test('coming back to the tab mid-round checks the connection without redrawing the round', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  await sleep(1200);
+  const before = await page.evaluate(() => { window.__gs = gameState; return gameTimerEl.textContent; });
+  assert.notEqual(before, '0:00');
+  await clearSent(page);
+  await setVisibility(page, 'hidden');
+  await setVisibility(page, 'visible');
+  await sleep(400);
+  const sent = await page.evaluate(() => window.__sent.map(m => m.type));
+  assert.ok(sent.includes('ping'), 'no liveness check on return: ' + sent);
+  assert.ok(!sent.includes('sync'), 'a full resync restarts the board, the clock and the overlays');
+  assert.equal(await page.evaluate(() => gameTimerEl.textContent === '0:00'), false);
+  assert.equal((await view(page)).banner, false);
+}));
+
+test('keyboard: WASD works by key position on a non-QWERTY layout', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
+  await clearSent(page);
+  // An AZERTY keyboard: the key where W sits types "z".
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'z', bubbles: true })));
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'z', bubbles: true })));
+  // …and the key that types "w" there (physically Z) is not a movement key.
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', key: 'w', bubbles: true })));
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyZ', key: 'w', bubbles: true })));
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['up', 'null']);
+}));
+
+test('keyboard: releasing Cmd lets go of keys whose key-up macOS swallowed', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
+  await page.keyboard.down('ArrowRight');
+  await sleep(60);
+  await clearSent(page);
+  // Cmd goes down, Right is released (no keyup arrives), Cmd comes up.
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keyup', { code: 'MetaLeft', key: 'Meta', bubbles: true })));
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['null']);
+}));
+
+test('d-pad: sliding across the gap between two buttons does not blip a stop', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await page.evaluate(() => localStorage.setItem('bomberman_control_type', 'dpad'));
+  await page.reload();
+  await page.waitForSelector('.sprite-card');
+  await joinAs(page, 'Joel');
+  const bot = new Client(server, 'Dan'); await bot.enter();
+  await page.waitForFunction(() => !startBtn.disabled);
+  await page.click('#startBtn'); bot.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid);
+  const box = dir => page.evaluate(d => {
+    const r = document.querySelector(`.dpad-btn[data-dir="${d}"]`).getBoundingClientRect();
+    return { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  }, dir);
+  const right = await box('right'), down = await box('down');
+  const t = await touch(page);
+  await clearSent(page);
+  await t.start([right.cx, right.cy]);
+  // Diagonally through the empty corner cell (below Right, right of Down)…
+  await t.move([right.cx, Math.round(down.cy)]);
+  await t.move([Math.round(down.right + 3), down.cy]);   // …and the gap beside Down
+  await t.move([down.cx, down.cy]);
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['right', 'down'], 'a stop was sent while crossing between buttons');
+  // Leaving the pad altogether still lets go.
+  await t.move([down.cx, Math.round(down.bottom + 60)]);
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['right', 'down', 'null']);
+  await t.end();
+}));

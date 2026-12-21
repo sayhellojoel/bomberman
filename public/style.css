@@ -888,7 +888,9 @@ button:active { transform: scale(0.95); }
 #joystick-zone {
   position: fixed;
   left: 0;
-  bottom: 0;
+  /* Stop short of the home-indicator strip: a thumb starting there belongs to
+     the system's swipe-home gesture, not to the joystick. */
+  bottom: env(safe-area-inset-bottom, 0px);
   width: 64%;
   height: min(268px, 46%);
   z-index: 5;
@@ -1265,7 +1267,7 @@ button:active { transform: scale(0.95); }
   #joystick-zone {
     left: 0;
     top: 44px;
-    bottom: 0;
+    bottom: env(safe-area-inset-bottom, 0px);
     width: min(232px, 42%);
     height: auto;
   }

@@ -146,6 +146,13 @@ let waitingOrder = [];
 // Ready-up tracking — game starts when all lobby players are ready
 let readySet = new Set();
 
+// Recently booted player id → who booted them. A booted client is told and
+// stops; but one that was offline at that moment (the very case boot exists
+// for) never hears it, and would quietly reconnect and take a seat again. Its
+// automatic rejoin is answered with the boot it missed. Pressing Join by hand
+// clears the mark — a boot is not a ban.
+const bootedIds = new Map();
+
 // --- HTTP Server ---
 const mimeTypes = {
   '.html': 'text/html',
@@ -282,7 +289,11 @@ const server = http.createServer((req, res) => {
     // is a genuinely new entity and revalidation can't hand back stale bytes.
     const etag = '"' + crypto.createHash('sha1').update(data).digest('hex').slice(0, 16) + '"';
     if (req.headers['if-none-match'] === etag) {
-      res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache', 'ngrok-skip-browser-warning': 'true' });
+      res.writeHead(304, {
+        ETag: etag,
+        'Cache-Control': isShell ? 'no-cache' : 'public, max-age=300',
+        'ngrok-skip-browser-warning': 'true'
+      });
       res.end();
       return;
     }
@@ -363,12 +374,21 @@ function broadcastLobbyState() {
   broadcast(lobbyStateMsg());
 }
 
-// Tell each queued spectator where they stand (used while a round is live —
-// in the lobby the full lobby state carries the same information).
+function queueMsg() {
+  return {
+    type: 'queue',
+    waiting: waitingOrder.map(id => ({ id, name: waitingPlayers[id].name, sprite: waitingPlayers[id].sprite || null }))
+  };
+}
+
+// While a round is live: tell each queued spectator where they stand, and
+// everyone who is queued (so a stuck spectator can be booted without waiting
+// for the lobby). In the lobby the full lobby state carries the same information.
 function sendQueuePositions() {
   waitingOrder.forEach((id, i) => {
     sendTo(waitingPlayers[id].ws, { type: 'queueUpdate', queuePosition: i + 1 });
   });
+  broadcast(queueMsg());
 }
 
 // forceGrid: include the board even if nothing changed (for someone who just
@@ -438,6 +458,7 @@ function syncClient(id) {
   } else {
     sendTo(ws, gameStartMsg());
     sendTo(ws, getGameState(true));
+    sendTo(ws, queueMsg());
     if (phase === 'roundEnd' && lastRoundEnd) sendTo(ws, lastRoundEnd);
   }
 }
@@ -651,6 +672,7 @@ function resetAll() {
   powerups = [];
   kickedBombs = [];
   lastRoundEnd = null;
+  bootedIds.clear();
 }
 
 // Take someone out of the game entirely (they left, were booted, or their
@@ -670,7 +692,10 @@ function removeMember(id) {
         // Every player is gone but people are still watching — call the round
         // off rather than drop a spectator into an empty arena to "win" it.
         if (waitingOrder.length > 0) endRound();
-      } else {
+      } else if (!roundEndTimer) {
+        // Not once the round is already decided (the short settle before it is
+        // called): a spectator dropped in now would be counted as a second
+        // survivor and turn the winner's win into a draw.
         promoteWaiterMidGame();
       }
     }
@@ -729,6 +754,7 @@ function startGame() {
   // Send the opening board straight away so nobody stares at an empty canvas
   // waiting for the first tick.
   broadcast(getGameState());
+  broadcast(queueMsg());
   lastTick = Date.now();
   ticksSinceBroadcast = 0;
   stopGameLoop();
@@ -977,6 +1003,7 @@ function gameTickInner() {
   });
 
   // Explode expired bombs — use find-loop so chain explosions can't corrupt indices
+  brokenThisTick.clear();
   let guard = 0;
   while (guard++ < 300) {
     const idx = bombs.findIndex(b => b.timer <= 0);
@@ -1037,6 +1064,13 @@ function placeBomb(playerId) {
   bombs.push({ x: t.x, y: t.y, owner: playerId, timer: 3, range });
 }
 
+// Soft blocks destroyed by the explosions being resolved this tick. Everything
+// that goes off in one tick happens at once, so a block one bomb has just
+// broken still stops every other blast in the same chain — otherwise a chain
+// reaction would punch through two blocks in a row and burn the item the first
+// one dropped.
+const brokenThisTick = new Set();
+
 function explodeBomb(index) {
   const bomb = bombs[index];
   bombs.splice(index, 1);
@@ -1057,10 +1091,12 @@ function explodeBomb(index) {
       const ey = bomb.y + d.dy * i;
       if (ex < 0 || ex >= currentGridW || ey < 0 || ey >= currentGridH) break;
       if (grid[ey][ex] === 'W') break;
+      if (brokenThisTick.has(ex + ',' + ey)) break;
       if (grid[ey][ex] === 'B') {
         // Destroy soft block
         grid[ey][ex] = '_';
         gridDirty = true;
+        brokenThisTick.add(ex + ',' + ey);
         addExplosion(ex, ey);
         // Chance to spawn power-up
         if (Math.random() < itemDropRate) {
@@ -1218,6 +1254,14 @@ function handleJoin(ws, msg) {
   const sprite = validSprites.includes(msg.sprite) ? msg.sprite : (validSprites[0] || 'Adam.png');
   const name = cleanName(msg.name);
 
+  if (bootedIds.has(id)) {
+    if (msg.auto === true) {
+      sendTo(ws, { type: 'booted', by: bootedIds.get(id) });
+      return;
+    }
+    bootedIds.delete(id);
+  }
+
   // This socket was speaking for somebody else — let that seat go first.
   if (ws.playerId && ws.playerId !== id) {
     const prev = memberFor(ws);
@@ -1297,6 +1341,12 @@ function handleMessage(ws, msg) {
       handleJoin(ws, msg);
       return;
 
+    // "Are you there?" — answered so a client coming back from the background
+    // can tell a live socket from a dead one without waiting for the next ping.
+    case 'ping':
+      sendTo(ws, { type: 'pong' });
+      return;
+
     // Client asks to be told (again) exactly where things stand.
     case 'sync': {
       const rec = memberFor(ws);
@@ -1324,6 +1374,8 @@ function handleMessage(ws, msg) {
       const target = memberRecord(targetId);
       if (!target) return;
       const text = `${me.name} booted ${target.name}`;
+      if (bootedIds.size > 200) bootedIds.clear();
+      bootedIds.set(targetId, me.name);
       if (target.ws) {
         target.ws.playerId = null;
         sendTo(target.ws, { type: 'booted', by: me.name });
