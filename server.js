@@ -26,7 +26,7 @@ const HEARTBEAT_MS       = envMs('HEARTBEAT_MS', 5000) || 5000; // ping interval
 // A held direction has to be confirmed by the client this often, or it is
 // treated as let go. Without it a phone whose connection stalls mid-run would
 // keep its character running blind until the heartbeat noticed. 0 disables.
-const HOLD_TIMEOUT_MS    = envMs('HOLD_TIMEOUT_MS', 600);
+const HOLD_TIMEOUT_MS    = envMs('HOLD_TIMEOUT_MS', 900); // the client confirms every 200ms; this rides out a ~700ms hiccup
 const MAX_QUEUED_TAPS    = 2;    // distinct presses remembered while a step is in progress
 const BLIP_MS            = 70;   // a change of direction undone this quickly was a twitch, not a turn
 

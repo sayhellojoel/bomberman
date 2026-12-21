@@ -1511,9 +1511,10 @@ const CODE_KEYS = {
 };
 function moveKey(e) {
   if (e.code && CODE_KEYS[e.code]) return CODE_KEYS[e.code];
-  if (e.code) return null; // a known physical key that isn't a movement key
-  const key = (e.key || '').toLowerCase(); // very old browsers: no e.code
-  return DIR_KEYS[key] ? key : null;
+  const key = (e.key || '').toLowerCase();
+  if (key.indexOf('arrow') === 0 && DIR_KEYS[key]) return key; // an arrow is an arrow wherever it sits (numpad…)
+  if (e.code) return null; // some other physical key: don't go by the letter it happens to type
+  return DIR_KEYS[key] ? key : null; // no e.code at all (some virtual keyboards)
 }
 
 const heldKeys = [];  // direction keys currently down, oldest first
@@ -1559,7 +1560,7 @@ function setTouchDir(dir) {
 // mid-run doesn't leave it running blind into whatever is ahead.
 const HOLD_CONFIRM_MS = 200;
 setInterval(() => {
-  if (inLobby || !sentDir) return;
+  if (inLobby || !sentDir || isSpectating) return;
   const msg = { type: 'input', action: 'hold', dir: sentDir };
   if (sentAlt) msg.alt = sentAlt;
   send(msg);
@@ -1690,9 +1691,11 @@ applyControlType();
 //     dead zone. A thumb resting near a diagonal or near the centre therefore
 //     holds its direction instead of flickering between two.
 //
-//   • No bounce. Popping back out of neutral a split second after letting go
-//     is the recoil of a flick or a thumb settling, not a decision. That is
-//     held back for a moment and dropped unless the thumb stays there.
+//   • No bounce. Popping out of neutral the opposite way a split second after
+//     letting go is the recoil of a flick or a thumb overshooting on its way
+//     back, not a decision. That is held back for a moment and dropped unless
+//     the thumb stays there. (Only the opposite way: nudging the same way
+//     again, or turning a corner, is reported at once.)
 //
 //   • It only reports changes. The server keeps moving while a direction is
 //     held, so there is no repeat timer here and nothing queued up to overshoot
@@ -1704,7 +1707,7 @@ applyControlType();
   const FOLLOW_RADIUS   = 64;   // px — beyond this (just outside the ring) the neutral point trails the thumb
   const AXIS_BIAS       = 1.2;  // new axis must exceed the current one by 20% to take over
   const KNOB_OFFSET     = 35;   // px — centre → cardinal slot (visual only)
-  const BOUNCE_WINDOW_MS = 220; // re-engaging this soon after letting go is suspect…
+  const BOUNCE_WINDOW_MS = 220; // engaging the opposite way this soon after letting go is suspect…
   const BOUNCE_HOLD_MS   = 60;  // …and is only reported if it is still there this much later
 
   const joystickRoot  = document.getElementById('joystick');
@@ -1721,7 +1724,8 @@ applyControlType();
   let zoneTop   = 0;
   let joyDir    = null;  // direction being reported: 'up' | 'down' | 'left' | 'right' | null
   let thumbDir  = null;  // direction the thumb is in right now (may be waiting to be reported)
-  let releasedAt = 0;    // when joyDir last went back to neutral during this touch
+  let releasedAt = 0;    // when joyDir last went back to neutral during this touch…
+  let releasedDir = null; // …and which direction that let go of
   let bounceTimer = null;
 
   // ── Direction snapping ────────────────────────────────────────────────────
@@ -1756,7 +1760,10 @@ applyControlType();
     clearTimeout(bounceTimer);
     bounceTimer = null;
     if (dir === joyDir) return;
-    if (!dir) releasedAt = Date.now();
+    if (!dir) {
+      releasedAt = Date.now();
+      releasedDir = joyDir;
+    }
     joyDir = dir;
     joystickStick.dataset.dir = dir || '';
     drawKnob(dir);
@@ -1767,10 +1774,10 @@ applyControlType();
   function setDir(dir) {
     if (dir === thumbDir) return;
     thumbDir = dir;
-    // Straight back out of neutral just after letting go: wait and see. The
-    // first push of a touch, a turn while engaged, and letting go are never
-    // delayed.
-    if (dir && joyDir === null && releasedAt && Date.now() - releasedAt < BOUNCE_WINDOW_MS) {
+    // Straight back out of neutral the opposite way just after letting go:
+    // wait and see. Nothing else is ever delayed.
+    if (dir && joyDir === null && releasedDir && dir === OPPOSITE[releasedDir] &&
+        Date.now() - releasedAt < BOUNCE_WINDOW_MS) {
       clearTimeout(bounceTimer);
       bounceTimer = setTimeout(() => { bounceTimer = null; report(thumbDir); }, BOUNCE_HOLD_MS);
       return;
@@ -1789,6 +1796,7 @@ applyControlType();
     joyDir   = null;
     thumbDir = null;
     releasedAt = 0;
+    releasedDir = null;
     clearTimeout(bounceTimer);
     bounceTimer = null;
     placeStick();
@@ -1968,10 +1976,15 @@ applyControlType();
     for (const t of e.changedTouches) {
       const dir = dirAt(t.clientX, t.clientY);
       if (dir) { startDir(t.identifier, dir); continue; }
-      // Between two buttons (the gaps, the empty corners): keep the direction
-      // it had. Only a finger that has left the pad altogether lets go.
-      const inside = t.clientX >= box.left && t.clientX <= box.right && t.clientY >= box.top && t.clientY <= box.bottom;
-      if (!inside && activeTouches.has(t.identifier)) endTouch(t.identifier);
+      // Between two buttons (the thin gaps, the empty corners): keep the
+      // direction it had, so sliding from one to the next doesn't blip a stop.
+      // The empty middle is different — resting there means stop — and so is
+      // leaving the pad altogether.
+      const fx = (t.clientX - box.left) / box.width;
+      const fy = (t.clientY - box.top) / box.height;
+      const outside = fx < 0 || fx > 1 || fy < 0 || fy > 1;
+      const middle = Math.abs(fx - 0.5) < 0.14 && Math.abs(fy - 0.5) < 0.14;
+      if ((outside || middle) && activeTouches.has(t.identifier)) endTouch(t.identifier);
     }
   }, { passive: false });
 

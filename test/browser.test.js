@@ -874,7 +874,7 @@ for (const host of ['127.0.0.1', 'news.localhost']) test(`launching the installe
     await page.waitForFunction(() => document.querySelectorAll('.sprite-card').length > 1, null, { timeout: 2000 }).catch(() => {});
     const offline = await page.evaluate(() => ({
       script: typeof handleMessage === 'function',
-      styled: getComputedStyle(document.getElementById('lobby')).display !== 'inline',
+      styled: getComputedStyle(document.body).backgroundColor === 'rgb(26, 26, 46)', // only style.css gives it that
       sprites: document.querySelectorAll('.sprite-card').length
     }));
     assert.ok(offline.script, 'game.js did not load offline');
@@ -1014,14 +1014,25 @@ test('coming back to the tab mid-round checks the connection without redrawing t
 test('keyboard: WASD works by key position on a non-QWERTY layout', { skip: SKIP }, scenario(async ({ server, open }) => {
   const { page } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
   await clearSent(page);
+  const key = (type, code, k) => page.evaluate(([t, c, kk]) =>
+    document.dispatchEvent(new KeyboardEvent(t, { code: c, key: kk, bubbles: true })), [type, code, k]);
   // An AZERTY keyboard: the key where W sits types "z".
-  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'z', bubbles: true })));
-  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'z', bubbles: true })));
-  // …and the key that types "w" there (physically Z) is not a movement key.
-  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', key: 'w', bubbles: true })));
-  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyZ', key: 'w', bubbles: true })));
-  await sleep(40);
+  await key('keydown', 'KeyW', 'z');
+  assert.deepEqual(await dirsSent(page), ['up'], 'the key in the W position did nothing');
+  await key('keyup', 'KeyW', 'z');
   assert.deepEqual(await dirsSent(page), ['up', 'null']);
+  // …and the key that types "w" there (physically Z) is not a movement key.
+  await key('keydown', 'KeyZ', 'w');
+  await key('keyup', 'KeyZ', 'w');
+  assert.deepEqual(await dirsSent(page), ['up', 'null'], 'the key that merely types "w" moved the player');
+  // Arrows are arrows wherever they sit: the numpad with NumLock off…
+  await key('keydown', 'Numpad4', 'ArrowLeft');
+  await key('keyup', 'Numpad4', 'ArrowLeft');
+  assert.deepEqual(await dirsSent(page), ['up', 'null', 'left', 'null']);
+  // …and a keyboard that reports no key position at all still works by letter.
+  await key('keydown', '', 's');
+  await key('keyup', '', 's');
+  assert.deepEqual(await dirsSent(page), ['up', 'null', 'left', 'null', 'down', 'null']);
 }));
 
 test('keyboard: releasing Cmd lets go of keys whose key-up macOS swallowed', { skip: SKIP }, scenario(async ({ server, open }) => {
@@ -1269,4 +1280,79 @@ test('the board is drawn at once after a resize, not left blank until the next f
     return a;
   });
   assert.equal(alpha, 255, 'canvas was blank straight after resizing');
+}));
+
+// ─────────────────────────────────────── follow-ups from the third verification
+
+test('d-pad: resting the thumb on the empty middle stops', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await page.evaluate(() => localStorage.setItem('bomberman_control_type', 'dpad'));
+  await page.reload();
+  await page.waitForSelector('.sprite-card');
+  await joinAs(page, 'Joel');
+  const bot = new Client(server, 'Dan'); await bot.enter();
+  await page.waitForFunction(() => !startBtn.disabled);
+  await page.click('#startBtn'); bot.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid);
+  const g = await page.evaluate(() => {
+    const pad = document.getElementById('dpad').getBoundingClientRect();
+    const r = document.querySelector('.dpad-btn[data-dir="right"]').getBoundingClientRect();
+    return { right: [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)],
+             middle: [Math.round(pad.left + pad.width / 2), Math.round(pad.top + pad.height / 2)] };
+  });
+  const t = await touch(page);
+  await clearSent(page);
+  await t.start(g.right);
+  await t.move([Math.round((g.right[0] + g.middle[0]) / 2), g.right[1]]);  // across the gap…
+  await t.move(g.middle);                                                  // …and onto the middle
+  await sleep(60);
+  assert.deepEqual(await dirsSent(page), ['right', 'null'], 'still going with the thumb parked in the middle');
+  assert.equal(await page.$('.dpad-btn.dpad-active'), null);
+  // Back out onto a button without lifting picks up again.
+  await t.move(g.right);
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['right', 'null', 'right']);
+  await t.end();
+}));
+
+test('joystick: quick nudges the same way all count, and a turn through neutral is immediate', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+  await t.start([cx, cy]);
+  for (let i = 0; i < 3; i++) {             // drumming right: out, back to rest, out…
+    await t.move([cx + 26, cy]);
+    await sleep(45);
+    await t.move([cx + 2, cy]);
+    await sleep(45);
+  }
+  assert.deepEqual(await dirsSent(page), ['right', 'null', 'right', 'null', 'right', 'null'], 'nudges were swallowed');
+  await bot.untilState(s => s.players.find(p => p.name === 'Joel').x >= 3, 2000, 'three nudges = at least the two open tiles');
+  await sleep(300);
+  await clearSent(page);
+  await t.move([cx + 26, cy]);              // right…
+  await t.move([cx + 2, cy]);               // …through neutral…
+  await t.move([cx, cy + 26]);              // …and down, all in one sweep
+  assert.deepEqual(await dirsSent(page), ['right', 'null', 'down'], 'a corner taken through neutral was delayed');
+  await t.end();
+}));
+
+test('joystick: engages at 16px, not before; its zone keeps out of the home-indicator strip', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+  await t.start([cx, cy]);
+  await t.move([cx + 15, cy]);
+  assert.deepEqual(await dirsSent(page), []);
+  await t.move([cx + 17, cy]);
+  assert.deepEqual(await dirsSent(page), ['right']);
+  await t.end();
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34, left: 0, right: 0 } });
+  await sleep(150);
+  const gap = await page.evaluate(() => Math.round(innerHeight - document.getElementById('joystick-zone').getBoundingClientRect().bottom));
+  assert.equal(gap, 34);
 }));
