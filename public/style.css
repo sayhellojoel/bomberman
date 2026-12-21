@@ -1052,6 +1052,15 @@ button:active { transform: scale(0.95); }
   .dpad-btn { font-size: 1.5rem; }
 }
 
+/* …but on a 320px-wide phone that no longer fits in its half of the screen */
+@media (max-width: 340px) and (orientation: portrait) {
+  #dpad {
+    grid-template-columns: 46px 46px 46px;
+    grid-template-rows: 46px 46px 46px;
+    gap: 5px;
+  }
+}
+
 /* =====================
    CONTROLS TOGGLE (Lobby → Controls)
    ===================== */

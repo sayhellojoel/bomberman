@@ -264,6 +264,17 @@ test('landscape with a full house: every face in the scoreboard stays whole', { 
   assertStill(await pageMovement(page), '8-player landscape game');
 }));
 
+test('d-pad fits on a 320px-wide phone', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await roundWith(open, server, devices['iPhone SE'], ['Dan'], async p => {
+    await p.evaluate(() => setControlType('dpad'));
+  });
+  const r = await page.evaluate(() => {
+    const d = document.getElementById('dpad').getBoundingClientRect(), b = bombBtn.getBoundingClientRect();
+    return { left: d.left, right: d.right, bombLeft: b.left, w: innerWidth };
+  });
+  assert.ok(r.left >= 0 && r.right <= r.bombLeft, 'd-pad off screen or under the bomb button: ' + JSON.stringify(r));
+}));
+
 // ─────────────────────────────────────────────── refresh / reconnect / "limbo"
 
 test('refreshing in the lobby puts you straight back in your seat', { skip: SKIP }, scenario(async ({ server, open }) => {
