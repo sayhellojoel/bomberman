@@ -25,10 +25,11 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  // Network-first for WebSocket upgrade and dynamic content
-  if (e.request.url.includes('ws') || e.request.method !== 'GET') return;
-
+  // Only this site's GETs. (WebSocket connections never come through here; the
+  // old test for "ws" anywhere in the URL also skipped every request on a host
+  // or file name that happened to contain those letters.)
   const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
   const isImage = /\.(png|jpg|jpeg|gif|webp)$/i.test(url.pathname);
 
   if (isImage) {
@@ -52,7 +53,7 @@ self.addEventListener('fetch', (e) => {
     // offline fallback (e.g. the character list), one copy per URL.
     e.respondWith(
       fetch(e.request).then(response => {
-        if (response.ok && url.origin === self.location.origin) {
+        if (response.ok) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(e.request, clone));
         }

@@ -767,7 +767,9 @@ test('names and chat cannot inject markup', { skip: SKIP }, scenario(async ({ se
 // restarts) must still boot the real client — styled, with its reconnect logic
 // running — rather than a bare unstyled page that stays dead after the server
 // comes back.
-test('launching the installed app while the server is down still boots the client', { skip: SKIP }, async () => {
+// (news.localhost: a host name with "ws" in it — the worker used to ignore
+// every request whose URL merely contained those letters.)
+for (const host of ['127.0.0.1', 'news.localhost']) test(`launching the installed app while the server is down still boots the client (${host})`, { skip: SKIP }, async () => {
   let server = await startServer();
   const port = server.port;
   const ctx = await browser.newContext({ viewport: { width: 900, height: 700 } });
@@ -775,7 +777,7 @@ test('launching the installed app while the server is down still boots the clien
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    await page.goto(server.http + '/');
+    await page.goto(`http://${host}:${port}/`);
     await page.waitForSelector('.sprite-card');
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.reload(); // now controlled by the service worker, as a relaunch would be
