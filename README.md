@@ -1,6 +1,6 @@
 # Bomberman
 
-A Super Bomberman (SNES) inspired networked multiplayer game built with Node.js and HTML5 Canvas. Supports 2-4 players over local network or internet via ngrok. Installable as a PWA on mobile devices.
+A Super Bomberman (SNES) inspired networked multiplayer game built with Node.js and HTML5 Canvas. Supports 2-8 players over local network or internet via ngrok. Installable as a PWA on mobile devices.
 
 ## Installation
 
@@ -36,12 +36,14 @@ The server starts on port 3000.
 ### Controls
 
 **Desktop:**
-- Arrow keys or WASD to move
-- Space to place bomb (or detonate if you have Remote Control)
+- Arrow keys or WASD to move — hold to keep moving
+- Space to place a bomb
 
 **Mobile:**
-- On-screen D-pad to move
-- BOMB button to place/detonate bombs
+- Touch and drag anywhere on the left to move (a joystick appears under your thumb), or pick the D-Pad in the lobby
+- BOMB button to place a bomb
+
+Movement is "hold to move": you keep going while a direction is held and stop at the end of the tile when you let go. If you turn slightly early — the gap you want is one tile further on — you carry on that one tile and take it, rather than stopping against the wall beside it. A quick tap is always exactly one tile.
 
 ### Power-ups
 
@@ -53,7 +55,6 @@ Power-ups are hidden under soft blocks. When destroyed, blocks have a configurab
 | Bomb Up | B | +1 max active bombs |
 | Speed Up | S | Slightly faster movement (max 3 stacks) |
 | Full Fire | FF | Explosion range set to maximum (8 tiles) |
-| Remote Control | RC | Bombs don't auto-explode; press Space to detonate all your bombs. Picking up a second RC toggles it off |
 | Kick | K | Walk into a bomb to kick it — it slides until hitting a wall or bomb |
 | Skull | SK | Curse! Random negative effect for 10 seconds (see below) |
 | 1-Up Shield | SH | Absorbs one explosion hit. Only one shield at a time |
@@ -76,11 +77,20 @@ The Skull applies one random curse for 10 seconds:
 - After each round, a 4-second results screen shows, then back to the lobby
 - Stats (wins and score) persist across rounds until everyone disconnects
 
+## Connections, Rejoining and Booting
+
+- **Dropped connection / refresh:** each device keeps its seat. If your phone sleeps, the network blips or you refresh the page, you are put straight back where you were — same character, same score. During a round your character waits where it stood for 10 seconds before being removed.
+- **Quit / Leave Lobby:** frees your seat immediately.
+- **Joining mid-round:** you watch the round and are seated for the next one (or straight away if someone leaves).
+- **Boot:** anyone can remove anyone else — tap the ✕ on their name in the lobby, or use the list under **Quit** during a round (it includes people waiting in the queue). It is for clearing a seat that is stuck on someone who isn't really there. A booted player's app won't put them back in by itself, but they can tap Join again whenever they like.
+- **Phone asleep in the lobby:** if a phone goes quiet for more than a few seconds it is taken out of the lobby so it can't hold up the start; when it wakes it rejoins by itself (as a spectator for that round, if one has started).
+
 ## Lobby Options
 
 - **Map Select** — Choose from 6 pre-designed maps with different play styles
 - **Item Drop Rate** — Slider (0-100%) controls how often destroyed blocks reveal power-ups (default 30%)
-- Any player can start the game once 2+ players have joined
+- **Controls** (touch devices) — Joystick or D-Pad
+- The round starts when every player in the lobby has tapped **Ready Up** (2+ players). With 5 or more players the larger version of the chosen map is used
 
 ## Maps
 
@@ -115,3 +125,11 @@ Edit `maps.js` and add a new entry to the array:
 - `_` = guaranteed open floor
 
 The four corners must remain accessible (safe zones are enforced automatically around spawn points).
+
+## Tests
+
+```bash
+npm test
+```
+
+`test/server.test.js` starts the real server on a spare port and plays it through WebSockets (joining, reconnecting, booting, rounds, movement). `test/browser.test.js` drives the actual client in headless Chromium (scrolling, refresh/reconnect, joystick, boot UI); it needs [Playwright](https://playwright.dev) and is skipped when that isn't installed.

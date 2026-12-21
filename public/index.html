@@ -2,8 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <!-- viewport-fit=cover + the env(safe-area-inset-*) padding in style.css keep
+       the game clear of the notch and home indicator when installed. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#1a1a2e">
   <title>Bomberman</title>
@@ -11,13 +14,19 @@
        A new build is therefore a new URL, which no cache can answer stale.
        Served unstamped (e.g. straight off disk) the query is simply ignored. -->
   <link rel="manifest" href="manifest.json?v=__BUILD__">
+  <!-- iOS uses this for the home-screen icon (it ignores the manifest's SVG) -->
+  <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="stylesheet" href="style.css?v=__BUILD__">
 </head>
 <body>
+  <!-- Shown whenever the connection to the server is down and being retried -->
+  <div id="conn-banner" role="status" style="display:none;">Reconnecting…</div>
+
   <!-- Lobby Screen -->
   <div id="lobby">
     <h1>BOMBERMAN</h1>
     <div id="join-section">
+      <p id="join-notice" role="status" style="display:none;"></p>
       <div class="join-name-row">
         <input type="text" id="nameInput" placeholder="Enter your name" maxlength="12" autocomplete="off">
         <button id="joinBtn">Join Game</button>
@@ -54,7 +63,7 @@
           </div>
         </div>
       </div>
-      <button id="startBtn" disabled>Start Game (need 2+ players)</button>
+      <button id="startBtn" disabled>Ready Up (need 2+ players)</button>
       <button id="leaveLobbyBtn">Leave Lobby</button>
     </div>
   </div>
@@ -101,7 +110,7 @@
           <input type="text" id="game-chat-input" placeholder="Message..." maxlength="200" autocomplete="off">
           <button id="game-chat-send">↩</button>
         </div>
-        <button id="game-chat-btn">💬</button>
+        <button id="game-chat-btn" aria-label="Chat">💬</button>
       </div>
       <div id="died-overlay" style="display:none;">
         <div id="died-msg">😎 You died!</div>
@@ -128,13 +137,29 @@
     <div id="roundEndText"></div>
   </div>
 
-  <!-- Quit Confirmation Modal -->
-  <div id="quitModal" style="display:none;">
-    <div id="quitModalBox">
+  <!-- In-game menu: quit, or boot someone who is stuck -->
+  <div id="quitModal" class="modal" style="display:none;">
+    <div id="quitModalBox" class="modal-box">
       <p>Quit the game?</p>
       <div class="quit-buttons">
         <button id="quitConfirm">Yes, Quit</button>
         <button id="quitCancel">Cancel</button>
+      </div>
+      <div id="quitBootSection" style="display:none;">
+        <p class="boot-heading">Someone stuck? Boot them</p>
+        <div id="quitBootList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Boot confirmation -->
+  <div id="bootModal" class="modal" style="display:none;">
+    <div class="modal-box">
+      <p id="bootModalText"></p>
+      <p class="modal-sub">They can rejoin straight away if they're really there.</p>
+      <div class="quit-buttons">
+        <button id="bootConfirm">Boot</button>
+        <button id="bootCancel">Cancel</button>
       </div>
     </div>
   </div>
