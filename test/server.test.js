@@ -381,6 +381,28 @@ test('you cannot boot yourself or someone who is not there', withServer(async se
   assert.ok(!a.has('booted'));
 }));
 
+test('booting a name like "__proto__" does not knock queued people out of the queue', withServer(async server => {
+  const seated = [];
+  for (let i = 0; i < 8; i++) { const c = new Client(server, 'P' + i); await c.enter(); seated.push(c); }
+  const nine = new Client(server, 'Nine'), ten = new Client(server, 'Ten');
+  await nine.enter(); await ten.enter();
+  await seated[0].untilLobby(l => l.waiting.length === 2);
+  seated[0].clear();
+  for (const targetId of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    seated[0].send({ type: 'boot', targetId });
+  }
+  await sleep(200);
+  assert.ok(!seated[0].types().includes('chat'), 'nobody real was booted, so no notice');
+  seated[0].send({ type: 'sync' });
+  const lobby = await seated[0].next('lobby');
+  assert.deepEqual(lobby.waiting.map(w => w.name), ['Nine', 'Ten'], 'queue intact');
+
+  // …and the queue still moves when a seat opens.
+  const promoted = nine.next('joined');
+  await seated[1].close();
+  await promoted;
+}));
+
 // ───────────────────────────────────────────────────────────────────── movement
 
 // Ann spawns top-left at (1,1); (2,1) and (3,1) are always open floor.

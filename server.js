@@ -326,8 +326,11 @@ function sendTo(ws, msg) {
   sendRaw(ws, JSON.stringify(msg));
 }
 
+// Own properties only: a client-supplied id such as "__proto__" must not match.
 function memberRecord(id) {
-  return players[id] || waitingPlayers[id] || null;
+  if (Object.prototype.hasOwnProperty.call(players, id)) return players[id];
+  if (Object.prototype.hasOwnProperty.call(waitingPlayers, id)) return waitingPlayers[id];
+  return null;
 }
 
 // Everyone who has joined: the roster first, then the queue.
