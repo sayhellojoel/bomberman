@@ -787,6 +787,7 @@ for (const host of ['127.0.0.1', 'news.localhost']) test(`launching the installe
     await server.stop();
     await page.reload();
     await page.waitForLoadState('load');
+    await page.waitForFunction(() => document.querySelectorAll('.sprite-card').length > 1, null, { timeout: 2000 }).catch(() => {});
     const offline = await page.evaluate(() => ({
       script: typeof handleMessage === 'function',
       styled: getComputedStyle(document.getElementById('lobby')).display !== 'inline',

@@ -51,14 +51,15 @@ self.addEventListener('fetch', (e) => {
   } else {
     // Network-first for everything else. Same-origin answers are kept as the
     // offline fallback (e.g. the character list), one copy per URL.
-    e.respondWith(
-      fetch(e.request).then(response => {
-        if (response.ok) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(e.request, clone));
-        }
-        return response;
-      }).catch(() => caches.match(e.request))
-    );
+    let stored = null;
+    const fresh = fetch(e.request).then(response => {
+      if (response.ok) {
+        const clone = response.clone();
+        stored = caches.open(CACHE_NAME).then(cache => cache.put(e.request, clone));
+      }
+      return response;
+    });
+    e.respondWith(fresh.catch(() => caches.match(e.request)));
+    e.waitUntil(fresh.then(() => stored).catch(() => {}));
   }
 });
