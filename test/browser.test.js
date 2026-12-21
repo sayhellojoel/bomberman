@@ -312,6 +312,27 @@ test('booting from the lobby: confirm dialog, the player goes, and they see why'
   await dan.waitForFunction(() => !!myId && getComputedStyle(lobbyInfo).display !== 'none');
 }));
 
+test('booted while scrolled down the lobby: the notice and Join button are on screen', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open(devices['iPhone SE']);
+  await joinAs(page, 'Joel');
+  const bots = [];
+  for (const n of ['Dan', 'Jer', 'Adam', 'Carolyn']) {
+    const c = new Client(server, n, { sprite: n + '.png' }); await c.enter(); bots.push(c);
+  }
+  for (let i = 0; i < 6; i++) bots[0].send({ type: 'chat', text: 'message ' + i });
+  await page.waitForFunction(() => document.querySelectorAll('#lobby-chat-messages .chat-msg').length === 6);
+  await page.evaluate(() => { lobbyDiv.scrollTop = 99999; }); // down at the Ready button
+  assert.ok(await page.evaluate(() => lobbyDiv.scrollTop > 100), 'lobby too short to scroll on this screen');
+
+  bots[0].send({ type: 'boot', targetId: await page.evaluate(() => myId) });
+  await page.waitForFunction(() => joinNotice.style.display !== 'none');
+  const onScreen = await page.evaluate(() => [joinNotice, joinBtn].map(el => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight;
+  }));
+  assert.deepEqual(onScreen, [true, true], 'booted player is left looking at the middle of the character grid');
+}));
+
 test('booting mid-round from the quit menu', { skip: SKIP }, scenario(async ({ server, open }) => {
   const page = await open();
   await joinAs(page, 'Joel');

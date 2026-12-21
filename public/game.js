@@ -559,6 +559,7 @@ function showJoinScreen(notice) {
   joinBtn.textContent = 'Join Game';
   joinNotice.textContent = notice || '';
   joinNotice.style.display = notice ? 'block' : 'none';
+  lobbyDiv.scrollTop = 0; // the notice and Join are at the top; the lobby may have been scrolled down
 }
 
 function showLobby(msg) {
