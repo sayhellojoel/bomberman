@@ -23,7 +23,11 @@ function envMs(name, fallback) {
 const ROUND_END_MS       = envMs('ROUND_END_MS', 4000);        // results screen before returning to the lobby
 const RECONNECT_GRACE_MS = envMs('RECONNECT_GRACE_MS', 10000); // how long a dropped player keeps their place in a live round
 const HEARTBEAT_MS       = envMs('HEARTBEAT_MS', 5000) || 5000; // ping interval; a socket that misses one is dead
-const CORNER_BUFFER_MS   = 400;  // how long a turn into a wall keeps you moving while it waits for a gap
+// A held direction has to be confirmed by the client this often, or it is
+// treated as let go. Without it a phone whose connection stalls mid-run would
+// keep its character running blind until the heartbeat noticed. 0 disables.
+const HOLD_TIMEOUT_MS    = envMs('HOLD_TIMEOUT_MS', 600);
+const MAX_QUEUED_TAPS    = 2;    // distinct presses remembered while a step is in progress
 
 // Grid dimensions — small maps are 15×13, large maps are 23×19
 const GRID_W_SMALL = 15;
@@ -561,9 +565,10 @@ function lowestFreeColorIndex() {
 
 function clearInputs(p) {
   p.heldDir = null;  // direction currently held down
-  p.tapDir = null;   // a fresh press, good for exactly one step even if already released
+  p.heldAt = 0;      // when the client last confirmed it
+  p.taps = [];       // fresh presses not yet acted on — each is good for exactly one step, even if already released
   p.altDir = null;   // fallback direction to keep moving in while heldDir is blocked
-  p.altUntil = 0;    // when that fallback lapses (Infinity while the key is physically held)
+  p.altSteps = 0;    // how many more steps that fallback is good for (Infinity while the key is physically held)
 }
 
 // Everything about a player that belongs to a single round.
@@ -841,34 +846,44 @@ function tryMove(id, p, dir) {
 // Decide where an idle player steps next. Returns true if a step started.
 //
 // Order of preference:
-//   1. a fresh press (tapDir) — so a quick flick is never lost, and is good for
-//      exactly one tile even if the stick is already back at rest;
+//   1. a fresh press (the oldest queued tap) — so a quick flick is never lost,
+//      and is good for exactly one tile even if the stick is already back at rest;
 //   2. the direction being held;
 //   3. the fallback (altDir) — the way you were already heading when you asked
-//      for a turn that isn't open yet. You keep going until the gap arrives
-//      instead of stopping dead against the wall beside it.
+//      for a turn that isn't open yet. You carry on one more tile to the next
+//      gap instead of stopping dead against the wall beside it. One tile only
+//      (unless a second key is physically held): any further and a turn pushed
+//      into a wall at speed would run you on into trouble.
 function beginStep(id, p, now) {
   if (p.curse === 'autoSpeed') {
     // Out of control: lurch in a random direction. A press made meanwhile is
     // dropped, not saved up to fire when the curse wears off.
-    p.tapDir = null;
+    p.taps.length = 0;
     return tryMove(id, p, DIR_NAMES[Math.floor(Math.random() * DIR_NAMES.length)]);
   }
 
-  const tap = p.tapDir;
+  // Nothing heard about the held direction for too long: the connection has
+  // stalled. Let go rather than run on blind.
+  if (p.heldDir && HOLD_TIMEOUT_MS && now - p.heldAt > HOLD_TIMEOUT_MS) {
+    p.heldDir = null;
+    p.altDir = null;
+    p.altSteps = 0;
+  }
+
+  const tap = p.taps.shift() || null;
   const held = p.heldDir;
-  p.tapDir = null;
 
   const first = tap || held;
   if (first && tryMove(id, p, steer(p, first))) {
-    if (first === held && p.altUntil !== Infinity) p.altDir = null; // made the turn
+    if (first === held && p.altSteps !== Infinity) p.altDir = null; // made the turn
     return true;
   }
   if (tap && held && held !== tap && tryMove(id, p, steer(p, held))) {
-    if (p.altUntil !== Infinity) p.altDir = null;
+    if (p.altSteps !== Infinity) p.altDir = null;
     return true;
   }
-  if (held && p.altDir && now <= p.altUntil && tryMove(id, p, steer(p, p.altDir))) {
+  if (held && p.altDir && p.altSteps > 0 && tryMove(id, p, steer(p, p.altDir))) {
+    p.altSteps--; // Infinity stays Infinity
     return true;
   }
   return false;
@@ -1448,40 +1463,47 @@ function handleMessage(ws, msg) {
     case 'input': {
       const p = memberFor(ws);
       if (phase !== 'playing' || !p || !players[p.id] || !p.alive) return;
-      if (msg.action === 'dir') {
-        // The client reports what is being held, and only when it changes.
+      if (msg.action === 'dir' || msg.action === 'hold') {
+        // 'dir': what is being held has changed. 'hold': it is still held (sent
+        // a few times a second so a stalled connection can be told from a
+        // steady thumb) — same state, but never a fresh press.
+        const fresh = msg.action === 'dir';
         const dir = isDir(msg.dir) ? msg.dir : null;
         if (!dir) {
           p.heldDir = null;
           p.altDir = null;
-          p.altUntil = 0;
+          p.altSteps = 0;
           return;
         }
         const prev = p.heldDir;
-        if (dir !== prev) p.tapDir = dir;
+        // A press that hasn't been acted on yet is kept (up to a couple), so a
+        // quick tap of another direction while one is held, or several quick
+        // taps in a row, are all honoured rather than overwritten.
+        if (fresh && dir !== prev && p.taps.length < MAX_QUEUED_TAPS) p.taps.push(dir);
         p.heldDir = dir;
+        p.heldAt = Date.now();
         const alt = isDir(msg.alt) && msg.alt !== dir && msg.alt !== REVERSE[dir] ? msg.alt : null;
         if (alt) {
           // A second key is physically held: fall back to it for as long as it is.
           p.altDir = alt;
-          p.altUntil = Infinity;
-        } else if (dir !== prev) {
-          // Turning while on the move: keep heading the old way briefly in case
-          // the turn isn't open yet (see beginStep).
+          p.altSteps = Infinity;
+        } else if (fresh && dir !== prev) {
+          // Turning while on the move: carry on the old way for one more tile
+          // in case the turn isn't open yet (see beginStep).
           if (prev && prev !== REVERSE[dir] && p.moving && p.moveDir === steer(p, prev)) {
             p.altDir = prev;
-            p.altUntil = Date.now() + CORNER_BUFFER_MS;
+            p.altSteps = 1;
           } else {
             p.altDir = null;
-            p.altUntil = 0;
+            p.altSteps = 0;
           }
-        } else if (p.altUntil === Infinity) {
+        } else if (p.altSteps === Infinity) {
           p.altDir = null; // the second key was let go
-          p.altUntil = 0;
+          p.altSteps = 0;
         }
       } else if (msg.action === 'move') {
         // Single step (kept for older clients)
-        if (isDir(msg.dir)) p.tapDir = msg.dir;
+        if (isDir(msg.dir) && p.taps.length < MAX_QUEUED_TAPS) p.taps.push(msg.dir);
       } else if (msg.action === 'bomb') {
         placeBomb(p.id);
       }

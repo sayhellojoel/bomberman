@@ -43,7 +43,7 @@ The server starts on port 3000.
 - Touch and drag anywhere on the left to move (a joystick appears under your thumb), or pick the D-Pad in the lobby
 - BOMB button to place a bomb
 
-Movement is "hold to move": you keep going while a direction is held and stop at the end of the tile when you let go. If you turn slightly early — before the gap you want is open — you carry on until it is, rather than stopping against the wall.
+Movement is "hold to move": you keep going while a direction is held and stop at the end of the tile when you let go. If you turn slightly early — the gap you want is one tile further on — you carry on that one tile and take it, rather than stopping against the wall beside it. A quick tap is always exactly one tile.
 
 ### Power-ups
 
@@ -82,7 +82,8 @@ The Skull applies one random curse for 10 seconds:
 - **Dropped connection / refresh:** each device keeps its seat. If your phone sleeps, the network blips or you refresh the page, you are put straight back where you were — same character, same score. During a round your character waits where it stood for 10 seconds before being removed.
 - **Quit / Leave Lobby:** frees your seat immediately.
 - **Joining mid-round:** you watch the round and are seated for the next one (or straight away if someone leaves).
-- **Boot:** anyone can remove anyone else — tap the ✕ on their name in the lobby, or use the list under **Quit** during a round. It is for clearing a seat that is stuck on someone who isn't really there; a booted player can simply join again.
+- **Boot:** anyone can remove anyone else — tap the ✕ on their name in the lobby, or use the list under **Quit** during a round (it includes people waiting in the queue). It is for clearing a seat that is stuck on someone who isn't really there. A booted player's app won't put them back in by itself, but they can tap Join again whenever they like.
+- **Phone asleep in the lobby:** if a phone goes quiet for more than a few seconds it is taken out of the lobby so it can't hold up the start; when it wakes it rejoins by itself (as a spectator for that round, if one has started).
 
 ## Lobby Options
 

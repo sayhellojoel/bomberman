@@ -811,3 +811,102 @@ test('http: a revalidated image keeps its cache window', withServer(async server
   assert.equal(again.statusCode, 304);
   assert.match(again.headers['cache-control'], /max-age=300/);
 }));
+
+// ───────────────────────────────────────── follow-ups from the controls review
+
+// Row 3 of the default map is open floor from x=1 to x=13 once cleared; above
+// it, row 2 has pillars at even x and open floor at odd x.
+function onRow3(g, x, extra = '') {
+  g.ev(`(() => {
+    const a = players[playerOrder[0]]; a.x = a.targetX = ${x}; a.y = a.targetY = 3; ${extra}
+    const b = players[playerOrder[1]]; b.x = b.targetX = 13; b.y = b.targetY = 11;
+  })()`);
+}
+
+test('rules: an early turn carries on for one tile at most — not further the faster you are', () => {
+  for (const speed of [1, 4]) {
+    const g = loadGame().start(2);
+    g.ev(`grid[2][3] = 'W'; grid[2][5] = 'W'; grid[2][7] = 'W'; grid[2][9] = 'W'; grid[2][11] = 'W'`); // no way up at all
+    onRow3(g, 1, `a.speed = ${speed};`);
+    g.input(0, { action: 'dir', dir: 'right' });
+    while (!(g.player(0).x === 2 && g.player(0).moving)) g.tick();   // on the way from 2 to 3
+    g.input(0, { action: 'dir', dir: 'up' });                        // a turn that never opens
+    g.seconds(1.5);
+    const p = g.player(0);
+    assert.equal(p.moving, false, `speed ${speed}: still running`);
+    assert.ok(p.x <= 4, `speed ${speed}: carried on to x=${p.x} after turning into a wall at x=2–3`);
+    assert.ok(p.x >= 4, `speed ${speed}: should still carry on one tile to look for the gap (stopped at x=${p.x})`);
+  }
+});
+
+test('rules: an early turn still takes the next gap', () => {
+  const g = loadGame().start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right' });
+  g.tick(3);                                 // heading for x=2, where "up" is a pillar
+  g.input(0, { action: 'dir', dir: 'up' });
+  g.seconds(1.5);
+  const p = g.player(0);
+  assert.equal(p.x, 3, 'turned at the first opening');
+  assert.ok(p.y < 3, 'went up');
+});
+
+test('rules: a direction tapped while another is held is not lost', () => {
+  const g = loadGame().start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right' });
+  while (!(g.player(0).x === 2 && g.player(0).moving)) g.tick();     // between x=2 and x=3
+  g.input(0, { action: 'dir', dir: 'up', alt: 'right' });            // tap Up while holding Right…
+  g.tick(2);
+  g.input(0, { action: 'dir', dir: 'right' });                       // …and let it go again
+  g.seconds(0.6);
+  const p = g.player(0);
+  assert.deepEqual([p.x, p.y], [3, 2], 'the tapped step up at x=3 never happened');
+  g.input(0, { action: 'dir', dir: null });
+});
+
+test('rules: three quick taps are three tiles', () => {
+  const g = loadGame().start(2);
+  onRow3(g, 1);
+  for (let i = 0; i < 3; i++) {
+    g.input(0, { action: 'dir', dir: 'right' });
+    g.tick(2);
+    g.input(0, { action: 'dir', dir: null });
+    g.tick(2);
+  }
+  g.seconds(1.5);
+  assert.deepEqual([g.player(0).x, g.player(0).moving], [4, false]);
+});
+
+test('rules: a held direction that stops being confirmed is let go (stalled connection)', () => {
+  // The client says "still held" a few times a second. Silence = the link has stalled.
+  let g = loadGame({ HOLD_TIMEOUT_MS: '600' }).start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right' });
+  g.seconds(3);
+  assert.ok(g.player(0).x <= 5, `ran on blind to x=${g.player(0).x}`);
+  assert.equal(g.player(0).moving, false);
+
+  // Confirmed regularly, it runs the whole corridor…
+  g = loadGame({ HOLD_TIMEOUT_MS: '600' }).start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right' });
+  for (let i = 0; i < 20; i++) { g.tick(12); g.input(0, { action: 'hold', dir: 'right' }); }
+  assert.equal(g.player(0).x, 13);
+
+  // …and a confirmation arriving after a stall picks the run back up without a new press.
+  g = loadGame({ HOLD_TIMEOUT_MS: '600' }).start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right' });
+  g.seconds(2);
+  const stalledAt = g.player(0).x;
+  g.input(0, { action: 'hold', dir: 'right' });
+  g.tick(40);
+  assert.ok(g.player(0).x > stalledAt, 'did not resume');
+  // A "still held" is never a fresh press: on its own it must not queue a step.
+  g.input(0, { action: 'dir', dir: null });
+  g.seconds(1);
+  const rest = g.player(0).x;
+  g.seconds(1);
+  assert.equal(g.player(0).x, rest);
+});

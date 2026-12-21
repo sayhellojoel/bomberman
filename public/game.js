@@ -1550,6 +1550,17 @@ function setTouchDir(dir) {
   pushInput();
 }
 
+// While a direction is held, confirm it a few times a second. The server stops
+// the character if the confirmations dry up — so a connection that stalls
+// mid-run doesn't leave it running blind into whatever is ahead.
+const HOLD_CONFIRM_MS = 200;
+setInterval(() => {
+  if (inLobby || !sentDir) return;
+  const msg = { type: 'input', action: 'hold', dir: sentDir };
+  if (sentAlt) msg.alt = sentAlt;
+  send(msg);
+}, HOLD_CONFIRM_MS);
+
 // Let go of everything: used when focus is lost, the round ends, the screen
 // changes or the connection drops — anywhere a "key up" might never arrive.
 function releaseAllInput() {
@@ -1662,27 +1673,35 @@ applyControlType();
 // in is the direction. The knob matches — it sits at the centre or in one of
 // four cardinal slots, never in a corner, so what you see is what's being sent.
 //
-// Three things keep it precise under a real thumb:
+// Every direction it reports is a step on the board, so what keeps it precise
+// under a real thumb is mostly about *not* reporting things nobody meant:
 //
-//   • The centre follows. Push further than FOLLOW_RADIUS and the neutral point
-//     is dragged along behind the thumb, so however far it has wandered, turning
-//     round is always the same short flick back — never a long trip home first.
+//   • Where the thumb landed stays neutral. Bringing it back there always
+//     stops. Only when it strays beyond FOLLOW_RADIUS — past the drawn ring —
+//     is the neutral point dragged along behind it, so that however far a
+//     thumb wanders, turning round never takes a long trip home first.
 //
 //   • Sticky edges. To switch between horizontal and vertical the new axis has
 //     to win by a clear margin, and letting go needs the thumb well inside the
 //     dead zone. A thumb resting near a diagonal or near the centre therefore
 //     holds its direction instead of flickering between two.
 //
+//   • No bounce. Popping back out of neutral a split second after letting go
+//     is the recoil of a flick or a thumb settling, not a decision. That is
+//     held back for a moment and dropped unless the thumb stays there.
+//
 //   • It only reports changes. The server keeps moving while a direction is
 //     held, so there is no repeat timer here and nothing queued up to overshoot
 //     with when the thumb lifts.
 (function () {
-  // ── Tuning constants (px) ────────────────────────────────────────────────
-  const ENGAGE_RADIUS  = 14;   // push this far from neutral to start moving
-  const RELEASE_RADIUS = 8;    // come back inside this to stop
-  const FOLLOW_RADIUS  = 40;   // beyond this the neutral point trails the thumb
-  const AXIS_BIAS      = 1.2;  // new axis must exceed the current one by 20% to take over
-  const KNOB_OFFSET    = 35;   // centre → cardinal slot (visual only)
+  // ── Tuning constants ─────────────────────────────────────────────────────
+  const ENGAGE_RADIUS   = 16;   // px — push this far from neutral to start moving
+  const RELEASE_RADIUS  = 8;    // px — come back inside this to stop
+  const FOLLOW_RADIUS   = 64;   // px — beyond this (just outside the ring) the neutral point trails the thumb
+  const AXIS_BIAS       = 1.2;  // new axis must exceed the current one by 20% to take over
+  const KNOB_OFFSET     = 35;   // px — centre → cardinal slot (visual only)
+  const BOUNCE_WINDOW_MS = 220; // re-engaging this soon after letting go is suspect…
+  const BOUNCE_HOLD_MS   = 60;  // …and is only reported if it is still there this much later
 
   const joystickRoot  = document.getElementById('joystick');
   const joystickZone  = document.getElementById('joystick-zone');
@@ -1696,7 +1715,10 @@ applyControlType();
   let originY   = 0;
   let zoneLeft  = 0;     // #joystick-zone's corner, measured when the stick spawns
   let zoneTop   = 0;
-  let joyDir    = null;  // 'up' | 'down' | 'left' | 'right' | null
+  let joyDir    = null;  // direction being reported: 'up' | 'down' | 'left' | 'right' | null
+  let thumbDir  = null;  // direction the thumb is in right now (may be waiting to be reported)
+  let releasedAt = 0;    // when joyDir last went back to neutral during this touch
+  let bounceTimer = null;
 
   // ── Direction snapping ────────────────────────────────────────────────────
   function snap4(dx, dy, current) {
@@ -1726,12 +1748,30 @@ applyControlType();
     joystickStick.style.setProperty('--oy', (originY - zoneTop).toFixed(1) + 'px');
   }
 
-  function setDir(dir) {
+  function report(dir) {
+    clearTimeout(bounceTimer);
+    bounceTimer = null;
     if (dir === joyDir) return;
+    if (!dir) releasedAt = Date.now();
     joyDir = dir;
     joystickStick.dataset.dir = dir || '';
     drawKnob(dir);
     setTouchDir(dir);
+  }
+
+  // The thumb is now in `dir` (or back in neutral).
+  function setDir(dir) {
+    if (dir === thumbDir) return;
+    thumbDir = dir;
+    // Straight back out of neutral just after letting go: wait and see. The
+    // first push of a touch, a turn while engaged, and letting go are never
+    // delayed.
+    if (dir && joyDir === null && releasedAt && Date.now() - releasedAt < BOUNCE_WINDOW_MS) {
+      clearTimeout(bounceTimer);
+      bounceTimer = setTimeout(() => { bounceTimer = null; report(thumbDir); }, BOUNCE_HOLD_MS);
+      return;
+    }
+    report(dir);
   }
 
   function spawn(clientX, clientY) {
@@ -1743,6 +1783,10 @@ applyControlType();
     originX  = clientX;
     originY  = clientY;
     joyDir   = null;
+    thumbDir = null;
+    releasedAt = 0;
+    clearTimeout(bounceTimer);
+    bounceTimer = null;
     placeStick();
     joystickStick.dataset.dir = '';
     drawKnob(null);
@@ -1752,8 +1796,11 @@ applyControlType();
   // silent: the shared input state is already being cleared by whoever asked.
   function despawn(silent) {
     const hadDir = joyDir !== null;
+    clearTimeout(bounceTimer);
+    bounceTimer = null;
     pointerId = null;
     joyDir    = null;
+    thumbDir  = null;
     joystickStick.dataset.dir = '';
     drawKnob(null);
     joystickRoot.classList.remove('joy-live');
@@ -1778,12 +1825,12 @@ applyControlType();
       placeStick();
     }
 
-    const limit = joyDir ? RELEASE_RADIUS : ENGAGE_RADIUS;
+    const limit = thumbDir ? RELEASE_RADIUS : ENGAGE_RADIUS;
     if (Math.min(dist, FOLLOW_RADIUS) < limit) {
       setDir(null);
       return;
     }
-    setDir(snap4(dx, dy, joyDir));
+    setDir(snap4(dx, dy, thumbDir));
   }
 
   // ── Touch handlers ────────────────────────────────────────────────────────
@@ -1819,7 +1866,7 @@ applyControlType();
     // Our finger has gone if it's in the changed list, or (belt and braces) is
     // simply no longer among the touches on screen.
     if (!ownTouch(e.changedTouches) && ownTouch(e.touches)) return;
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     despawn();
   };
 
@@ -1926,7 +1973,7 @@ applyControlType();
 
   const endHandler = (e) => {
     if (controlType !== 'dpad') return;
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     for (const t of e.changedTouches) endTouch(t.identifier);
   };
 

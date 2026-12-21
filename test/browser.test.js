@@ -622,19 +622,71 @@ test('joystick: reports only changes, holds its direction near a diagonal, relea
   assert.ok(!bot.state.players.find(p => p.name === 'Joel').moving);
 }));
 
-test('joystick: the centre follows the thumb, so reversing is a short flick however far it wandered', { skip: SKIP }, scenario(async ({ server, open }) => {
+test('joystick: however far the thumb wanders, turning round is never a long trip back', { skip: SKIP }, scenario(async ({ server, open }) => {
   const { page } = await inRound(open, server);
   const t = await touch(page);
   const [cx, cy] = await zoneCentre(page);
-  const x0 = cx - 60;
+  const x0 = cx - 80;
   await clearSent(page);
   await t.start([x0, cy]);
-  for (let dx = 10; dx <= 150; dx += 10) await t.move([x0 + dx, cy]); // a long push right
+  for (let dx = 10; dx <= 190; dx += 10) await t.move([x0 + dx, cy]); // a long push right
   assert.deepEqual(await dirsSent(page), ['right']);
-  // Coming back 60px is plenty to reverse (without follow it would need 150+).
-  for (let dx = 140; dx >= 90; dx -= 10) await t.move([x0 + dx, cy]);
+  // Coming back 100px is plenty to reverse (with a fixed centre it would take over 200).
+  for (let dx = 180; dx >= 90; dx -= 10) await t.move([x0 + dx, cy]);
+  await sleep(150);
   const sent = await dirsSent(page);
   assert.equal(sent[sent.length - 1], 'left', 'did not reverse: ' + sent.join(','));
+  await t.end();
+}));
+
+test('joystick: bringing the thumb back to where it landed stops — it does not step the other way', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+  await t.start([cx, cy]);
+  for (let dx = 10; dx <= 60; dx += 10) await t.move([cx + dx, cy]);  // a firm push right, inside the ring
+  for (let dx = 50; dx >= 0; dx -= 10) await t.move([cx + dx, cy]);   // …and back to where the thumb started
+  await sleep(300);
+  assert.deepEqual(await dirsSent(page), ['right', 'null'], 'returning to the landing spot sent something else');
+  await t.end();
+  await sleep(400);
+  const me = bot.state.players.find(p => p.name === 'Joel');
+  assert.ok(me.x >= 1 && !me.moving);
+}));
+
+test("joystick: a flick's recoil is not a step backwards", { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+  await t.start([cx, cy]);
+  await t.move([cx + 15, cy]);
+  await t.move([cx + 30, cy]);    // flick right…
+  await t.move([cx + 5, cy]);
+  await t.move([cx - 20, cy]);    // …the thumb whips back past where it started as it lifts
+  await t.end();
+  await sleep(200);
+  assert.deepEqual(await dirsSent(page), ['right', 'null']);
+}));
+
+test('joystick: a real reversal still goes through, just not on a hair trigger', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+  await t.start([cx, cy]);
+  await t.move([cx + 30, cy]);
+  await t.move([cx, cy]);
+  await t.move([cx - 30, cy]);    // across to the other side, and stay there
+  await sleep(200);
+  assert.deepEqual(await dirsSent(page), ['right', 'null', 'left']);
+  // A thumb that has been resting in neutral for a moment is taken at its word at once.
+  await t.move([cx, cy]);
+  await sleep(350);
+  await clearSent(page);
+  await t.move([cx, cy - 30]);
+  assert.deepEqual(await dirsSent(page), ['up']);
   await t.end();
 }));
 
@@ -1040,4 +1092,28 @@ test('portrait phone, 3–4 players: compact header, and the win counts stay vis
   assert.ok(m.header <= 110, `header is ${m.header}px tall with 4 players`);
   assert.deepEqual(m.stats, ['0W', '0W', '0W', '0W']);
   assert.ok(m.board >= 300, `board only ${m.board}px wide`);
+}));
+
+test('a held direction is confirmed to the server, and a stalled connection stops the run', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
+  await clearSent(page);
+  await page.keyboard.down('ArrowDown');   // (1,1) → down: two open tiles, then whatever the map has
+  await sleep(700);
+  const holds = await page.evaluate(() => window.__sent.filter(m => m.action === 'hold').map(m => m.dir));
+  assert.ok(holds.length >= 2 && holds.every(d => d === 'down'), 'no "still held" confirmations: ' + holds);
+  assert.deepEqual(await dirsSent(page), ['down'], 'confirmations must not be sent as fresh presses');
+  await page.keyboard.up('ArrowDown');
+  await sleep(300);
+  await clearSent(page);
+  await sleep(500);
+  assert.equal(await page.evaluate(() => window.__sent.filter(m => m.action === 'hold').length), 0, 'still confirming after release');
+
+  // Now the same hold, but the connection silently swallows everything.
+  await page.keyboard.down('ArrowUp');
+  await bot.untilState(s => s.players.find(p => p.name === 'Joel').moving, 1500, 'moving up');
+  await page.evaluate(() => { ws.send = () => {}; });
+  await sleep(1600);
+  const me = bot.state.players.find(p => p.name === 'Joel');
+  assert.equal(me.moving, false, 'still running long after the connection stalled');
+  await page.keyboard.up('ArrowUp');
 }));

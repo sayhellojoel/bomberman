@@ -7,7 +7,10 @@ const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
 
-function loadGame() {
+// env: extra environment for the server. The "held direction must keep being
+// confirmed" timeout is off unless asked for, since these tests feed inputs
+// straight in rather than through a client that confirms them.
+function loadGame(env = {}) {
   const src = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8') +
     '\n;module.exports.__eval = (code) => eval(code);';
 
@@ -18,7 +21,8 @@ function loadGame() {
   class FakeWSS { constructor() { this.clients = new Set(); } on() {} }
   const mod = { exports: {} };
   const sandbox = {
-    module: mod, exports: mod.exports, __dirname: ROOT, process, Buffer, console: { log() {}, error: console.error },
+    module: mod, exports: mod.exports, __dirname: ROOT, Buffer,
+    process: Object.create(process, { env: { value: { ...process.env, HOLD_TIMEOUT_MS: '0', ...env } } }), console: { log() {}, error: console.error },
     require: n => n === 'http' ? fakeHttp
       : n === 'ws' ? { WebSocketServer: FakeWSS }
       : n === './maps' ? require(path.join(ROOT, 'maps.js'))
