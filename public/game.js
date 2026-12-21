@@ -545,6 +545,7 @@ function leaveGameScreen() {
   hideDiedOverlay();
   roundEndDiv.style.display = 'none';
   quitModal.style.display = 'none';
+  gameChatInputRow.style.display = 'none'; // a chat box open at the end of a round isn't wanted at the start of the next
   gameDiv.style.display = 'none';
   lobbyDiv.style.display = 'block';
 }

@@ -253,6 +253,21 @@ test('playing through a round and into the next one never strands the client', {
   assert.ok(v.game && !v.lobbyRoom);
 }));
 
+test('a chat box left open when the round ends is closed next round; one tap on 💬 opens it', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  await page.tap('#game-chat-btn');
+  await page.waitForFunction(() => document.activeElement === document.getElementById('game-chat-input'));
+  bot.send({ type: 'input', action: 'bomb' }); // round over while the box is open
+  await page.waitForFunction(() => inLobby && !startBtn.disabled, null, { timeout: 5000 });
+  await page.click('#startBtn');
+  bot.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid);
+  const rowShown = () => page.evaluate(() => getComputedStyle(document.getElementById('game-chat-input-row')).display !== 'none');
+  assert.equal(await rowShown(), false, 'last round\'s chat box is still open over the board');
+  await page.tap('#game-chat-btn');
+  assert.equal(await rowShown(), true, 'first tap on the chat button did not open it');
+}));
+
 test('opening the game in a second tab moves you there; the first tab stops instead of fighting', { skip: SKIP }, scenario(async ({ server, open }) => {
   const context = await browser.newContext(PHONE());
   try {
