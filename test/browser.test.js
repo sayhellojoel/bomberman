@@ -182,6 +182,31 @@ test('desktop: the board fits the window and nothing scrolls', { skip: SKIP }, s
   assert.ok(fit);
 }));
 
+// Seats the page plus scripted players named `names` and starts a round.
+async function roundWith(open, server, device, names, setup) {
+  const page = await open(device);
+  if (setup) await setup(page);
+  await joinAs(page, 'Joel');
+  const bots = [];
+  for (const n of names) { const c = new Client(server, n, { sprite: 'Dan.png' }); await c.enter(); bots.push(c); }
+  await page.waitForFunction(k => document.querySelectorAll('#playerList .player-tag').length === k, names.length + 1);
+  await page.click('#startBtn');
+  for (const b of bots) b.send({ type: 'ready' });
+  await page.waitForFunction(k => !inLobby && gameState && gameState.grid && scoreboard.children.length === k, names.length + 1);
+  await sleep(200);
+  return { page, bots };
+}
+
+test('a long winner name stays on screen in the "you died" overlay', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await roundWith(open, server, devices['iPhone SE'], ['Dan']);
+  const r = await page.evaluate(() => {
+    showDiedOverlay('WWWWWWWWWWWW');
+    const b = document.getElementById('died-winner').getBoundingClientRect();
+    return [b.left, b.right, innerWidth];
+  });
+  assert.ok(r[0] >= 0 && r[1] <= r[2], 'winner name is cut off: ' + r);
+}));
+
 // ─────────────────────────────────────────────── refresh / reconnect / "limbo"
 
 test('refreshing in the lobby puts you straight back in your seat', { skip: SKIP }, scenario(async ({ server, open }) => {

@@ -611,6 +611,10 @@ button:active { transform: scale(0.95); }
 }
 
 #died-winner {
+  max-width: 100%;
+  padding: 0 12px;
+  text-align: center;
+  overflow-wrap: anywhere; /* long names wrap instead of running off both edges */
   font-size: 1.8rem;
   color: #ffd700;
   text-shadow: 0 0 20px #ffaa00, 0 2px 8px #000;
