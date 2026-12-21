@@ -974,7 +974,7 @@ test('rules: a tapped turn that is not open yet is tried once more at the next t
   g.tick(3);
   g.input(0, { action: 'dir', dir: 'up', alt: 'right', press: true });
   g.tick(3);
-  g.input(0, { action: 'dir', dir: 'right', press: true });
+  g.input(0, { action: 'dir', dir: 'right', resume: true });
   g.seconds(1);
   assert.deepEqual([g.player(0).x, g.player(0).y], [3, 2], 'the tap was thrown away at the pillar');
 
@@ -986,7 +986,7 @@ test('rules: a tapped turn that is not open yet is tried once more at the next t
   h.tick(3);
   h.input(0, { action: 'dir', dir: 'up', alt: 'right', press: true });
   h.tick(3);
-  h.input(0, { action: 'dir', dir: 'right', press: true });
+  h.input(0, { action: 'dir', dir: 'right', resume: true });
   while (h.player(0).x < 6) h.tick();
   assert.equal(h.player(0).y, 3, 'the tap was still being replayed three tiles later');
   h.input(0, { action: 'dir', dir: null });
@@ -1000,7 +1000,7 @@ test('rules: a key press is never mistaken for a twitch, however brief', () => {
   while (!(g.player(0).x === 4 && g.player(0).moving)) g.tick();
   g.input(0, { action: 'dir', dir: 'left', press: true });
   g.tick(2);
-  g.input(0, { action: 'dir', dir: 'right', press: true });
+  g.input(0, { action: 'dir', dir: 'right', resume: true });  // Left comes up; Right is still down
   const path = [];
   for (let i = 0; i < 70; i++) {
     g.tick();
@@ -1008,4 +1008,69 @@ test('rules: a key press is never mistaken for a twitch, however brief', () => {
     if (path[path.length - 1] !== at) path.push(at);
   }
   assert.deepEqual(path.slice(0, 4), [4, 5, 4, 5], 'the tapped step back was dropped: ' + path.join(' → '));
+});
+
+// ───────────────────────────────────────── follow-ups from the last verification
+
+test('rules: a step back refused because of a bomb is not replayed a tile later', () => {
+  const g = loadGame().start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right', press: true });
+  while (g.player(0).x < 4) g.tick();
+  g.input(0, { action: 'bomb' });                              // dropped at x=4, and keeps running
+  assert.equal(g.ev('bombs.length === 1 && bombs[0].x'), 4);
+  while (!(g.player(0).x === 4 && g.player(0).moving)) g.tick();
+  g.input(0, { action: 'dir', dir: 'left', press: true });     // a tap back, mid-step to x=5: from there the bomb is in the way
+  g.tick(2);
+  g.input(0, { action: 'dir', dir: 'right', resume: true });
+  const path = [];
+  for (let i = 0; i < 50; i++) {
+    g.tick();
+    const at = g.player(0).x;
+    if (path[path.length - 1] !== at) path.push(at);
+  }
+  for (let i = 1; i < path.length; i++) assert.ok(path[i] >= path[i - 1], 'walked back towards the bomb: ' + path.join(' → '));
+  g.input(0, { action: 'dir', dir: null });
+});
+
+test('rules: letting a key go is not a press — two quick taps while another key is held are both honoured', () => {
+  // Holding Right along row 3: tap Up, then tap Down, both within the step
+  // that arrives at x=3 (open above and below).
+  const g = loadGame().start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right', press: true });
+  while (!(g.player(0).x === 2 && g.player(0).moving)) g.tick();
+  g.input(0, { action: 'dir', dir: 'up', alt: 'right', press: true });
+  g.tick(2);
+  g.input(0, { action: 'dir', dir: 'right', resume: true });
+  g.tick(5);                                                   // well clear of any "twitch" window
+  g.input(0, { action: 'dir', dir: 'down', alt: 'right', press: true });
+  g.tick(2);
+  g.input(0, { action: 'dir', dir: 'right', resume: true });
+  assert.equal(g.ev('players[playerOrder[0]].taps.length'), 2, 'the releases took up room in the queue');
+  const path = [];
+  for (let i = 0; i < 80; i++) {
+    g.tick();
+    const p = g.player(0);
+    const at = p.x + ',' + p.y;
+    if (path[path.length - 1] !== at) path.push(at);
+  }
+  const joined = path.join(' → ');
+  assert.ok(joined.includes('3,3 → 3,2 → 3,3 → 4,3'), 'expected up, down, then on to the right: ' + joined);
+  g.input(0, { action: 'dir', dir: null });
+});
+
+test('rules: releasing the newer key does not leave the released direction as a fallback', () => {
+  // Moving right with Right held on top of Up; Right is let go where Up is a wall.
+  const g = loadGame().start(2);
+  onRow3(g, 2);                                                 // a pillar above, so Up alone goes nowhere
+  g.input(0, { action: 'dir', dir: 'up', press: true });
+  g.tick(2);
+  assert.deepEqual([g.player(0).x, g.player(0).y], [2, 3]);
+  g.input(0, { action: 'dir', dir: 'right', alt: 'up', press: true });
+  while (!(g.player(0).x === 3 && g.player(0).moving)) g.tick();   // heading for x=4, a pillar above
+  g.input(0, { action: 'dir', dir: 'up', resume: true });
+  g.seconds(1);
+  assert.deepEqual([g.player(0).x, g.player(0).y], [4, 3], 'carried on right after Right was released');
+  g.input(0, { action: 'dir', dir: null });
 });

@@ -875,14 +875,22 @@ function beginStep(id, p, now) {
   const tap = queued ? queued.dir : null;
   const held = p.heldDir;
 
-  // A tapped turn that isn't open here gets the same grace as a held one: if
-  // something else carries the player on, it is tried once more at the next
-  // tile (where the gap usually is) before being forgotten.
-  const keepTap = () => {
-    if (queued && !queued.retried) {
-      queued.retried = true;
-      p.taps.unshift(queued);
-    }
+  // A tapped *turn* that isn't open here because there is a wall beside the
+  // player gets the same grace as a held one: if something else carries the
+  // player on, it is tried once more at the next tile (where the gap usually
+  // is) before being forgotten. Only a turn into a wall: a step back, or one
+  // refused because of a bomb or another player, is simply dropped — replaying
+  // those a tile later would walk the player into what they were avoiding.
+  const keepTap = (carriedOn) => {
+    if (!queued || queued.retried) return;
+    const t = steer(p, tap);
+    if (t === carriedOn || t === REVERSE[carriedOn]) return;
+    const [dx, dy] = DIRS[t];
+    const row = grid[p.y + dy];
+    const tile = row ? row[p.x + dx] : 'W';
+    if (tile !== 'W' && tile !== 'B' && tile !== undefined) return;
+    queued.retried = true;
+    p.taps.unshift(queued);
   };
 
   const first = tap || held;
@@ -891,12 +899,12 @@ function beginStep(id, p, now) {
     return true;
   }
   if (tap && held && held !== tap && tryMove(id, p, steer(p, held))) {
-    keepTap();
+    keepTap(steer(p, held));
     if (p.altSteps !== Infinity) p.altDir = null;
     return true;
   }
   if (held && p.altDir && p.altSteps > 0 && tryMove(id, p, steer(p, p.altDir))) {
-    if (tap) keepTap();
+    if (tap) keepTap(steer(p, p.altDir));
     p.altSteps--; // Infinity stays Infinity
     return true;
   }
@@ -1482,7 +1490,10 @@ function handleMessage(ws, msg) {
         // 'dir': what is being held has changed. 'hold': it is still held (sent
         // a few times a second so a stalled connection can be told from a
         // steady thumb) — same state, but never a fresh press.
-        const fresh = msg.action === 'dir';
+        // 'resume': a key was let go and this is the one still held underneath
+        // it. The held direction changes, but nothing was pressed: no step is
+        // queued and no fallback is armed.
+        const fresh = msg.action === 'dir' && msg.resume !== true;
         const dir = isDir(msg.dir) ? msg.dir : null;
         if (!dir) {
           p.heldDir = null;
@@ -1525,7 +1536,7 @@ function handleMessage(ws, msg) {
             p.altDir = null;
             p.altSteps = 0;
           }
-        } else if (p.altSteps === Infinity) {
+        } else if (p.altSteps === Infinity || (msg.resume === true && dir !== prev)) {
           p.altDir = null; // the second key was let go
           p.altSteps = 0;
         }

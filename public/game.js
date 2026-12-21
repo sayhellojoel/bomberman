@@ -79,7 +79,10 @@ function updateTimer() {
   const elapsed = Math.max(0, Math.floor((Date.now() - gameStartTime) / 1000));
   const mins = Math.floor(elapsed / 60);
   const secs = elapsed % 60;
-  gameTimerEl.textContent = `${mins}:${secs.toString().padStart(2, '0')}`;
+  const text = `${mins}:${secs.toString().padStart(2, '0')}`;
+  const widened = text.length !== gameTimerEl.textContent.length;
+  gameTimerEl.textContent = text;
+  if (widened) fitScoreboard(); // the clock shares a row with the scoreboard in landscape
   // Colour shifts: yellow → orange (2 min) → red (3 min)
   gameTimerEl.classList.toggle('timer-warning',  elapsed >= 120 && elapsed < 180);
   gameTimerEl.classList.toggle('timer-critical', elapsed >= 180);
@@ -909,7 +912,7 @@ function updateScoreboard(players) {
 }
 
 // What a card has room for depends on how wide it has ended up: below about
-// 100px the win count goes (the name needs the room more), and below about 56px
+// 100px the win count goes (the name needs the room more), and below about 66px
 // the name goes too, leaving the face — rather than showing either as a
 // clipped sliver. Card width comes from the grid alone, never from what is in
 // the card, so this cannot feed back on itself.
@@ -919,7 +922,7 @@ function fitScoreboard() {
   const w = card.getBoundingClientRect().width;
   if (!w) return;
   gameHeader.classList.toggle('packed', w < 98);
-  gameHeader.classList.toggle('faces-only', w < 56);
+  gameHeader.classList.toggle('faces-only', w < 66);
 }
 
 // --- Round End ---
@@ -1563,7 +1566,11 @@ function currentInput() {
 // sliding thumb happens to be at this instant. The server never second-guesses
 // a press, however brief; a swerve of the stick that is undone within a few
 // hundredths of a second it treats as a twitch.
-function pushInput(force, press) {
+//
+// resume: a key was let go and what is left is the key still held underneath
+// it. That changes the direction but is not a press of anything, so the server
+// queues no step for it.
+function pushInput(force, press, resume) {
   const { dir, alt } = currentInput();
   if (!force && dir === sentDir && alt === sentAlt) return;
   sentDir = dir;
@@ -1572,6 +1579,7 @@ function pushInput(force, press) {
   const msg = { type: 'input', action: 'dir', dir };
   if (alt) msg.alt = alt;
   if (press && dir) msg.press = true;
+  if (resume && dir) msg.resume = true;
   send(msg);
 }
 
@@ -1648,13 +1656,13 @@ document.addEventListener('keyup', (e) => {
   // macOS never reports the key-up of a key released while Cmd is down, so
   // when Cmd itself comes up, assume everything did.
   if (e.key === 'Meta') {
-    if (heldKeys.length) { heldKeys.length = 0; pushInput(false, true); }
+    if (heldKeys.length) { heldKeys.length = 0; pushInput(); }
     return;
   }
   const i = heldKeys.indexOf(moveKey(e));
   if (i !== -1) {
     heldKeys.splice(i, 1);
-    pushInput(false, true);
+    pushInput(false, false, true);
   }
 });
 

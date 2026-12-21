@@ -1417,7 +1417,8 @@ test('keys and d-pad buttons are reported as presses; stick positions and slides
   await page.keyboard.down('ArrowLeft');
   await page.keyboard.up('ArrowLeft');
   await page.keyboard.up('ArrowRight');
-  assert.deepEqual(await presses(page), ['right!', 'left!', 'right!', 'null']);
+  assert.deepEqual(await presses(page), ['right!', 'left!', 'right', 'null'], 'a key coming up is not a press');
+  assert.equal(await page.evaluate(() => window.__sent.filter(m => m.resume).map(m => m.dir).join()), 'right');
 
   const t = await touch(page);
   const [cx, cy] = await zoneCentre(page);
