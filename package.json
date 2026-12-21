@@ -4,7 +4,8 @@
   "description": "Super Bomberman inspired networked multiplayer game",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "ws": "^8.16.0"

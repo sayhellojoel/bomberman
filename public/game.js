@@ -1,5 +1,7 @@
 // game.js — Bomberman client: input handling, WebSocket communication, Canvas rendering
 
+const PROTOCOL = 2; // must match the server's; see handleJoin in server.js
+
 let GRID_W = 15;
 let GRID_H = 13;
 const TILE = 40; // base tile size, will scale
@@ -7,10 +9,15 @@ const TILE = 40; // base tile size, will scale
 let ws = null;
 let myId = null;
 let myColorIndex = 0;
-let inLobby = true;
-let isSpectating = false;
+let inLobby = true;        // which screen is up: the lobby/join screen (true) or the game (false)
+let isSpectating = false;  // in the queue, watching, rather than playing
+let queuePosition = 0;
 let gameState = null;
-let lastRenderState = null;
+
+// True from the moment the player asks to join until they leave, get booted or
+// are replaced by another tab. While it is true the client keeps itself in the
+// game: any dropped connection is re-opened and re-joined automatically.
+let wantJoined = false;
 
 // Canvas setup
 const canvas = document.getElementById('gameCanvas');
@@ -20,8 +27,11 @@ let scale = 1;
 // DOM refs
 const lobbyDiv = document.getElementById('lobby');
 const gameDiv = document.getElementById('game');
+const gameMain = document.getElementById('game-main');
 const joinSection = document.getElementById('join-section');
+const joinNotice = document.getElementById('join-notice');
 const lobbyInfo = document.getElementById('lobby-info');
+const lobbyOptions = document.querySelector('.lobby-options');
 const nameInput = document.getElementById('nameInput');
 const joinBtn = document.getElementById('joinBtn');
 const startBtn = document.getElementById('startBtn');
@@ -29,22 +39,26 @@ const mapSelect = document.getElementById('mapSelect');
 const dropRate = document.getElementById('dropRate');
 const dropRateVal = document.getElementById('dropRateVal');
 const playerList = document.getElementById('playerList');
+const waitingQueue = document.getElementById('waiting-queue');
 const scoreboard = document.getElementById('scoreboard');
 const roundEndDiv = document.getElementById('roundEnd');
 const roundEndText = document.getElementById('roundEndText');
 const gameHeader = document.getElementById('game-header');
 const gameTimerEl = document.getElementById('game-timer');
+const spectatorBanner = document.getElementById('spectator-banner');
+const connBanner = document.getElementById('conn-banner');
 const quitBtn = document.getElementById('quitBtn');
 const quitModal = document.getElementById('quitModal');
-const ctrlDpad = document.getElementById('game-ctrl-dpad');
-const ctrlBomb = document.getElementById('game-ctrl-bomb');
+const bootModal = document.getElementById('bootModal');
 
 // --- Game Timer ---
 let gameStartTime = null;
 let timerInterval = null;
 
-function startTimer() {
-  gameStartTime = Date.now();
+// elapsedMs: how long the round has already been running (non-zero when we
+// join or reconnect part-way through).
+function startTimer(elapsedMs) {
+  gameStartTime = Date.now() - (elapsedMs || 0);
   if (timerInterval) clearInterval(timerInterval);
   timerInterval = setInterval(updateTimer, 500); // update twice/sec for accuracy
   updateTimer();
@@ -62,7 +76,7 @@ function stopTimer() {
 
 function updateTimer() {
   if (!gameStartTime) return;
-  const elapsed = Math.floor((Date.now() - gameStartTime) / 1000);
+  const elapsed = Math.max(0, Math.floor((Date.now() - gameStartTime) / 1000));
   const mins = Math.floor(elapsed / 60);
   const secs = elapsed % 60;
   gameTimerEl.textContent = `${mins}:${secs.toString().padStart(2, '0')}`;
@@ -74,6 +88,27 @@ function updateTimer() {
 // --- Sprite Images ---
 const spriteImages = {};
 let selectedSprite = null;
+
+function spriteLabel(filename) {
+  return String(filename || '').replace(/\.[^.]+$/, '');
+}
+
+function spriteUrl(filename) {
+  return `8%20bit%20originals/${encodeURIComponent(filename)}`;
+}
+
+// Canvas-ready image for a sprite, loading it on first use (a player can show
+// up with a character that wasn't in the picker when this page loaded).
+function spriteImage(filename) {
+  if (!filename) return null;
+  let img = spriteImages[filename];
+  if (!img) {
+    img = new Image();
+    img.src = spriteUrl(filename);
+    spriteImages[filename] = img;
+  }
+  return img;
+}
 
 // --- Powerup Icon Images ---
 // iconUrls: sym → URL string (available as soon as /api/icons responds — used for HTML <img> tags)
@@ -92,6 +127,7 @@ fetch('/api/icons')
       img.src = url;
       iconImages[sym] = img; // for canvas — browser loads it in background
     });
+    lastScoreHtml = null;    // badges can switch from text to icons now
   })
   .catch(() => {}); // silently fall back to drawn icons if fetch fails
 
@@ -99,10 +135,7 @@ function buildSpritePicker(sprites) {
   const picker = document.getElementById('sprite-picker');
   picker.innerHTML = '';
   sprites.forEach((filename, i) => {
-    // Preload image
-    const img = new Image();
-    img.src = `8%20bit%20originals/${encodeURIComponent(filename)}`;
-    spriteImages[filename] = img;
+    const img = spriteImage(filename); // preload
 
     // Build card
     const card = document.createElement('div');
@@ -110,9 +143,9 @@ function buildSpritePicker(sprites) {
     card.dataset.sprite = filename;
     const imgEl = document.createElement('img');
     imgEl.src = img.src;
-    imgEl.alt = filename.replace(/\.[^.]+$/, '');
+    imgEl.alt = spriteLabel(filename);
     const label = document.createElement('span');
-    label.textContent = filename.replace(/\.[^.]+$/, '');
+    label.textContent = spriteLabel(filename);
     card.appendChild(imgEl);
     card.appendChild(label);
     picker.appendChild(card);
@@ -120,32 +153,27 @@ function buildSpritePicker(sprites) {
 
   if (sprites.length > 0) {
     selectedSprite = sprites[0];
-    nameInput.value = sprites[0].replace(/\.[^.]+$/, '');
+    nameInput.value = spriteLabel(sprites[0]);
   }
 }
 
 function selectSprite(filename) {
   selectedSprite = filename;
-  nameInput.value = filename.replace(/\.[^.]+$/, '');
+  nameInput.value = spriteLabel(filename);
   document.querySelectorAll('.sprite-card').forEach(c =>
     c.classList.toggle('selected', c.dataset.sprite === filename));
 }
 
-// Event delegation for sprite picker
+// Event delegation for sprite picker. A plain click is enough on touch screens
+// too, and unlike touchend it doesn't fire at the end of a scroll.
 document.getElementById('sprite-picker').addEventListener('click', (e) => {
   const card = e.target.closest('.sprite-card');
   if (card) selectSprite(card.dataset.sprite);
 });
-document.getElementById('sprite-picker').addEventListener('touchend', (e) => {
-  const card = e.target.closest('.sprite-card');
-  if (!card) return;
-  e.preventDefault();
-  selectSprite(card.dataset.sprite);
-}, { passive: false });
 
 // Fetch sprite list from server and build picker — then pre-select the last-used
-// character (if any) so a browser-level crash still lets the player rejoin with
-// one click instead of hunting through the picker again.
+// character (if any) so coming back is one tap instead of hunting through the
+// picker again.
 fetch('/api/sprites')
   .then(r => r.json())
   .then(sprites => {
@@ -158,243 +186,288 @@ fetch('/api/sprites')
   })
   .catch(() => buildSpritePicker(['Adam.png'])); // fallback if fetch fails
 
-// --- Device ID (persistent, prevents same device joining twice) ---
+// --- Device ID ---
+// Identifies this browser to the server across reconnects and reloads. It is
+// what lets the server hand us back our own seat instead of treating a
+// reconnect as a second player.
+let memoryDeviceId = null;
 function getDeviceId() {
-  let id = localStorage.getItem('bomberman_device_id');
-  if (!id) {
-    id = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    localStorage.setItem('bomberman_device_id', id);
+  try {
+    let id = localStorage.getItem('bomberman_device_id');
+    if (!id) {
+      id = newDeviceId();
+      localStorage.setItem('bomberman_device_id', id);
+    }
+    return id;
+  } catch (e) {
+    // Storage unavailable (private mode, blocked): fine for this page load.
+    if (!memoryDeviceId) memoryDeviceId = newDeviceId();
+    return memoryDeviceId;
   }
-  return id;
 }
 
-// --- Persisted identity (so WS reconnects auto-rejoin with same character) ---
-// Set once the player successfully joins (or is promoted mid-game). Cleared when
-// they explicitly leave the lobby. Used in connect() and the 'lobby' handler to
-// silently rejoin after a dropped socket, instead of booting the player back to
-// character selection.
-let hasJoinedThisSession = false;
-
-function saveIdentity(name, sprite) {
+function newDeviceId() {
   try {
-    localStorage.setItem('bomberman_identity', JSON.stringify({ name, sprite }));
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  } catch (e) {
+    return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+}
+
+// --- Persisted identity ---
+// localStorage: the character + name last used (pre-selects them next visit,
+//   and is what a reconnect re-joins with).
+// sessionStorage: "this tab is in the game". Survives a refresh (or the OS
+//   reloading the page behind our back) so the player drops straight back in,
+//   but not closing the tab. Cleared on Leave / Quit / being booted.
+let identity = null;
+
+function saveIdentity(id) {
+  identity = id;
+  try {
+    localStorage.setItem('bomberman_identity', JSON.stringify(id));
   } catch (e) {}
 }
 
 function loadIdentity() {
+  if (identity) return identity;
   try {
     const raw = localStorage.getItem('bomberman_identity');
-    return raw ? JSON.parse(raw) : null;
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch (e) {
     return null;
   }
 }
 
-function sendRejoin() {
-  const saved = loadIdentity();
-  if (!saved || !saved.sprite) return false;
-  const name = saved.name || saved.sprite.replace(/\.[^.]+$/, '');
-  send({ type: 'join', name, deviceId: getDeviceId(), sprite: saved.sprite });
-  return true;
+const SESSION_KEY = 'bomberman_in_game';
+function markSession(active) {
+  try {
+    if (active) sessionStorage.setItem(SESSION_KEY, '1');
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch (e) {}
+}
+function hadSession() {
+  try { return sessionStorage.getItem(SESSION_KEY) === '1'; } catch (e) { return false; }
 }
 
 // --- WebSocket Connection ---
-// Used for both the initial user-driven connect (from joinBtn) and the
-// auto-retry path triggered by ws.onclose. The hasJoinedThisSession flag in
-// ws.onopen tells them apart so only reconnects auto-resume with saved identity.
+let reconnectTimer = null;
+let reconnectDelay = 400;
+let connectStartedAt = 0;
+let lastMsgAt = 0;       // when the server was last heard from
+let lastJoinSentAt = 0;
+let lastSyncSentAt = 0;
+let joinTimeout = null;
+let leaveDone = null;
+
+function closeSocket() {
+  if (!ws) return;
+  const old = ws;
+  ws = null;
+  // Detach first so the dying socket can't trigger another reconnect.
+  old.onopen = old.onmessage = old.onclose = old.onerror = null;
+  try { old.close(); } catch (e) {}
+}
+
 function connect() {
-  // Guard against stacking sockets: if a live socket already exists, tear it
-  // down without letting its onclose trigger yet another reconnect. Without
-  // this, clicking "Join" after a dropped round could leave multiple WebSockets
-  // open — which produced the "each subsequent game crashes in 5-10 seconds" symptom.
-  if (ws) {
-    try {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onclose = null;
-      ws.onerror = null;
-      if (ws.readyState === 0 || ws.readyState === 1) ws.close();
-    } catch (e) {}
-    ws = null;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  closeSocket();
+
+  let sock;
+  try {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    sock = new WebSocket(`${protocol}//${window.location.host}`);
+  } catch (e) {
+    scheduleReconnect();
+    return;
   }
+  ws = sock;
+  connectStartedAt = Date.now();
 
-  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${protocol}//${window.location.host}`);
-
-  ws.onopen = () => {
-    console.log('Connected');
-    // If we had already joined and just reconnected, silently re-identify with
-    // the saved character rather than forcing the user back to character select.
-    if (hasJoinedThisSession) {
-      // Force a fresh playerId from the server — the previous one was removed on ws.close.
-      myId = null;
-      sendRejoin();
-    }
+  // Every handler checks it still belongs to the current socket: a late event
+  // from one we've already replaced must not touch anything.
+  sock.onopen = () => {
+    if (ws !== sock) return;
+    reconnectDelay = 400;
+    lastMsgAt = Date.now();
+    if (wantJoined) sendJoin();
   };
 
-  ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
-    handleMessage(msg);
+  sock.onmessage = (event) => {
+    if (ws !== sock) return;
+    lastMsgAt = Date.now();
+    let msg;
+    try { msg = JSON.parse(event.data); } catch (e) { return; }
+    if (msg && typeof msg === 'object') handleMessage(msg);
   };
 
-  ws.onclose = () => {
-    // Try reconnect after delay
-    setTimeout(connect, 2000);
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    ws = null;
+    onConnectionLost();
   };
 
-  ws.onerror = () => { /* silent — onclose handles reconnect */ };
+  sock.onerror = () => { /* onclose follows and handles the retry */ };
+}
+
+function onConnectionLost() {
+  // Whatever is being held stays held: it is re-sent once we're back in
+  // (showGame → pushInput), so a one-second blip doesn't need a re-press.
+  if (!wantJoined) return;
+  setConnBanner(true);
+  scheduleReconnect();
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer || !wantJoined) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (wantJoined) connect();
+  }, reconnectDelay);
+  reconnectDelay = Math.min(Math.round(reconnectDelay * 1.7), 3000);
 }
 
 function send(msg) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
 }
 
+function sendJoin() {
+  const id = loadIdentity();
+  if (!id || !id.sprite) return false;
+  lastJoinSentAt = Date.now();
+  send({
+    type: 'join', v: PROTOCOL,
+    name: id.name || spriteLabel(id.sprite),
+    deviceId: getDeviceId(),
+    sprite: id.sprite
+  });
+  return true;
+}
+
+// Ask the server to say exactly where things stand (rate-limited).
+function requestSync() {
+  const now = Date.now();
+  if (now - lastSyncSentAt < 1500) return;
+  lastSyncSentAt = now;
+  send({ type: 'sync' });
+}
+
+function setConnBanner(show) {
+  connBanner.style.display = show ? 'block' : 'none';
+}
+
+// The server pings every few seconds. If it has gone quiet for this long the
+// socket is dead even though the browser still calls it open (phones do this
+// after sleeping or switching network) — replace it.
+const SERVER_SILENCE_MS = 12000;
+let lastWatchdogAt = Date.now();
+setInterval(() => {
+  const now = Date.now();
+  // Timers stall while the page is in the background. Coming back from that is
+  // not the server's silence; give it a fresh window.
+  if (now - lastWatchdogAt > 4000) lastMsgAt = now;
+  lastWatchdogAt = now;
+  if (!wantJoined) return;
+  if (!ws) {
+    if (!reconnectTimer) connect();
+  } else if (ws.readyState === 1 && now - lastMsgAt > SERVER_SILENCE_MS) {
+    setConnBanner(true);
+    connect();
+  } else if (ws.readyState === 0 && now - connectStartedAt > 8000) {
+    connect(); // stuck opening
+  }
+}, 1000);
+
+// Back in the foreground / back online: don't wait for a timer to notice.
+function onResume() {
+  if (!wantJoined) return;
+  lastMsgAt = Date.now();
+  if (!ws || ws.readyState > 1) {
+    connect();
+    return;
+  }
+  if (ws.readyState !== 1) return;
+  // Looks open — prove it. If nothing comes back, it isn't.
+  const sock = ws;
+  const sentAt = Date.now();
+  lastSyncSentAt = sentAt;
+  send({ type: 'sync' });
+  setTimeout(() => {
+    if (ws === sock && wantJoined && lastMsgAt <= sentAt) {
+      setConnBanner(true);
+      connect();
+    }
+  }, 2500);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') onResume();
+  else releaseAllInput();
+});
+window.addEventListener('pageshow', (e) => { if (e.persisted) onResume(); });
+window.addEventListener('online', onResume);
+
+// The server announces its build when we connect. If this page is older (it
+// was left open across an update), reload once to pick the new client up.
+function checkBuild(serverBuild) {
+  const mine = window.BUILD;
+  if (!serverBuild || !mine || mine.indexOf('__') !== -1 || mine === serverBuild) return;
+  try {
+    if (sessionStorage.getItem('bomberman_reloaded_for') === serverBuild) return; // tried already — don't loop
+    sessionStorage.setItem('bomberman_reloaded_for', serverBuild);
+  } catch (e) {
+    return;
+  }
+  window.location.reload();
+}
+
 // --- Message Handlers ---
 function handleMessage(msg) {
   switch (msg.type) {
-    case 'spectate':
-      myId = msg.playerId;
-      isSpectating = true;
-      inLobby = false;
-      joinSection.style.display = 'none';
-      lobbyDiv.style.display = 'none';
-      gameDiv.style.display = 'grid';
-      gameDiv.classList.add('spectating');
-      roundEndDiv.style.display = 'none';
-      resizeCanvas();
-      updateSpectatorBanner(msg.queuePosition);
+    case 'hello':
+      checkBuild(msg.build);
       break;
 
+    case 'ping':
+      break; // only here to show the server is alive (see the watchdog above)
+
     case 'joined':
-      myId = msg.playerId;
+      becameMember(msg.playerId, false);
       myColorIndex = msg.colorIndex;
-      isSpectating = false;
-      hasJoinedThisSession = true;
-      saveIdentity(nameInput.value.trim() || '', selectedSprite);
-      gameDiv.classList.remove('spectating');
-      document.getElementById('spectator-banner').style.display = 'none';
-      document.querySelector('.lobby-options').style.display = '';
-      startBtn.style.display = '';
-      joinSection.style.display = 'none';
-      lobbyInfo.style.display = 'block';
+      break;
+
+    case 'spectate':
+      queuePosition = msg.queuePosition;
+      becameMember(msg.playerId, true);
       break;
 
     case 'midgameJoin':
       // We were spectating and got promoted into the live game mid-round.
-      // Also ensure lobbyInfo is shown for when this round ends and we return to lobby.
-      myId = msg.playerId;
+      becameMember(msg.playerId, false);
       myColorIndex = msg.colorIndex;
-      isSpectating = false;
-      inLobby = false;
-      hasJoinedThisSession = true;
-      saveIdentity(nameInput.value.trim() || '', selectedSprite);
-      gameDiv.classList.remove('spectating');
-      document.getElementById('spectator-banner').style.display = 'none';
-      document.querySelector('.lobby-options').style.display = '';
-      startBtn.style.display = '';
-      joinSection.style.display = 'none';
-      lobbyInfo.style.display = 'block';
-      gameDiv.style.display = 'grid';
-      startTimer();
+      pushInput(true);
+      break;
+
+    case 'notJoined':
+      // The server doesn't have us. If we're meant to be in, get back in.
+      if (wantJoined) rejoinSoon();
       break;
 
     case 'lobby':
-      inLobby = true;
-      stopTimer();
-      // Defensive cleanup: clear any keyboard repeat state left over from the game
-      clearInterval(moveInterval);
-      moveInterval = null;
-      for (const k of Object.keys(keysDown)) delete keysDown[k];
-      // Let touch controls reset their own repeat state (joystick / D-Pad).
-      window.dispatchEvent(new Event('bomberman:returnToLobby'));
-
-      if (isSpectating) {
-        // Still in queue — show waiting view instead of active lobby
-        gameDiv.style.display = 'none';
-        lobbyDiv.style.display = 'block';
-        roundEndDiv.style.display = 'none';
-        updateSpectatorLobbyUI(msg);
-      } else {
-        lobbyDiv.style.display = 'block';
-        gameDiv.style.display = 'none';
-        roundEndDiv.style.display = 'none';
-
-        const meInList = myId && msg.players.some(p => p.id === myId);
-        if (!meInList) {
-          // Either we never joined, or the server dropped our session (e.g. WS
-          // reconnected during the round and the old playerId was removed).
-          if (hasJoinedThisSession && loadIdentity()) {
-            // We already picked a character this session — silently rejoin
-            // with it instead of throwing the player back to character select.
-            myId = null;
-            lobbyInfo.style.display = 'block';
-            joinSection.style.display = 'none';
-            playerList.innerHTML = '<p class="waiting-label">Reconnecting…</p>';
-            sendRejoin();
-          } else {
-            joinSection.style.display = 'block';
-            lobbyInfo.style.display = 'none';
-            if (myId) {
-              joinBtn.disabled = false;
-              joinBtn.textContent = 'Join Game';
-              myId = null;
-            }
-          }
-        } else {
-          // Normal return-to-lobby after a round — make sure the lobby room is visible.
-          // (Guards against the spectator-promote path which skips the 'joined' handler.)
-          joinSection.style.display = 'none';
-          lobbyInfo.style.display = 'block';
-          updateLobbyUI(msg);
-        }
-      }
-      renderLobbyChat();
+      showLobby(msg);
       break;
 
     case 'gameStart':
-      inLobby = false;
-      if (msg.gridW) GRID_W = msg.gridW;
-      if (msg.gridH) GRID_H = msg.gridH;
-      lobbyDiv.style.display = 'none';
-      gameDiv.style.display = 'grid';
-      roundEndDiv.style.display = 'none';
-      hideDiedOverlay();
-      resizeCanvas();
-      if (isSpectating) {
-        gameDiv.classList.add('spectating');
-      } else {
-        gameDiv.classList.remove('spectating');
-        startTimer();
-      }
-      renderGameChat();
+      showGame(msg);
       break;
 
-    case 'gameState': {
-      // Grid is only sent when it changes — preserve the last known grid otherwise
-      if (!msg.grid && gameState) msg.grid = gameState.grid;
-      // Sync grid dimensions if a new grid arrived with different size
-      if (msg.grid && msg.grid.length > 0) {
-        const newH = msg.grid.length;
-        const newW = msg.grid[0].length;
-        if (newH !== GRID_H || newW !== GRID_W) {
-          GRID_H = newH;
-          GRID_W = newW;
-          resizeCanvas();
-        }
-      }
-      // Detect local player death
-      const prevMe = gameState && myId ? gameState.players.find(p => p.id === myId) : null;
-      const nextMe = myId ? msg.players.find(p => p.id === myId) : null;
-      if (prevMe && prevMe.alive && nextMe && !nextMe.alive) {
-        // Check if there's already a winner (last player standing)
-        const alivePlayers = msg.players.filter(p => p.alive);
-        const winnerName = alivePlayers.length === 1 ? alivePlayers[0].name : null;
-        showDiedOverlay(winnerName);
-      }
-      gameState = msg;
-      updateScoreboard(msg.players);
+    case 'gameState':
+      onGameState(msg);
       break;
-    }
 
     case 'roundEnd':
       showRoundEnd(msg);
@@ -402,67 +475,248 @@ function handleMessage(msg) {
 
     case 'queueUpdate':
       // Still waiting — queue position changed (someone ahead of us left or got promoted)
-      updateSpectatorBanner(msg.queuePosition);
+      queuePosition = msg.queuePosition;
+      updateSpectatorBanner();
       break;
 
     case 'chat':
+      msg.at = Date.now();
       chatHistory.push(msg);
-      if (inLobby) {
-        renderLobbyChat();
-      } else {
-        renderGameChat();
-      }
+      if (chatHistory.length > 200) chatHistory.splice(0, chatHistory.length - 200);
+      if (inLobby) renderLobbyChat();
+      else renderGameChat();
+      break;
+
+    case 'booted':
+      leftTheGame(`${msg.by || 'Someone'} booted you from the game. Tap Join to come back in.`);
+      break;
+
+    case 'replaced':
+      leftTheGame('This device joined the game from another tab or window.');
+      break;
+
+    case 'left':
+      if (leaveDone) leaveDone();
       break;
 
     case 'error':
-      alert(msg.message);
-      // Re-enable join button if the error happened before joining
-      if (!myId) {
-        joinBtn.disabled = false;
-        joinBtn.textContent = 'Join Game';
-      }
+      leftTheGame(msg.message || 'Something went wrong. Please try again.');
       break;
   }
 }
 
+// The server has told us who we are (on first join and after every reconnect).
+function becameMember(id, spectating) {
+  myId = id;
+  isSpectating = spectating;
+  setConnBanner(false);
+  clearTimeout(joinTimeout);
+  joinBtn.disabled = false;
+  joinBtn.textContent = 'Join Game';
+  gameDiv.classList.toggle('spectating', spectating);
+  updateSpectatorBanner();
+  lastScoreHtml = null; // "me" highlight may have moved
+}
+
+// We are out (booted, replaced, refused): stop reconnecting and say why.
+function leftTheGame(notice) {
+  wantJoined = false;
+  markSession(false);
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  clearTimeout(joinTimeout);
+  closeSocket();
+  myId = null;
+  isSpectating = false;
+  gameState = null;
+  showJoinScreen(notice);
+}
+
+function rejoinSoon() {
+  if (Date.now() - lastJoinSentAt < 1500) return;
+  sendJoin();
+}
+
+// --- Screens ---
+function leaveGameScreen() {
+  inLobby = true;
+  stopTimer();
+  releaseAllInput();
+  hideDiedOverlay();
+  roundEndDiv.style.display = 'none';
+  quitModal.style.display = 'none';
+  gameDiv.style.display = 'none';
+  lobbyDiv.style.display = 'block';
+}
+
+function showJoinScreen(notice) {
+  leaveGameScreen();
+  bootModal.style.display = 'none';
+  setConnBanner(false);
+  joinSection.style.display = '';
+  lobbyInfo.style.display = 'none';
+  joinBtn.disabled = false;
+  joinBtn.textContent = 'Join Game';
+  joinNotice.textContent = notice || '';
+  joinNotice.style.display = notice ? 'block' : 'none';
+}
+
+function showLobby(msg) {
+  const cameFromGame = !inLobby;
+  leaveGameScreen();
+  if (!wantJoined) return; // a stray update after we chose to leave
+
+  const inRoster = !!myId && msg.players.some(p => p.id === myId);
+  const inQueue = !!myId && (msg.waiting || []).some(p => p.id === myId);
+  joinSection.style.display = 'none';
+  lobbyInfo.style.display = 'block';
+
+  if (!inRoster && !inQueue) {
+    // The server's lobby doesn't include us. Ask to be let back in rather than
+    // sit on a lobby we're not part of.
+    setHtml(playerList, '<p class="waiting-label">Reconnecting…</p>');
+    rejoinSoon();
+    return;
+  }
+
+  isSpectating = inQueue;
+  gameDiv.classList.toggle('spectating', isSpectating);
+  if (inQueue) updateSpectatorLobbyUI(msg);
+  else updateLobbyUI(msg);
+  renderLobbyChat();
+  if (cameFromGame) lobbyDiv.scrollTop = 0;
+}
+
+function showGame(msg) {
+  inLobby = false;
+  if (msg.gridW) GRID_W = msg.gridW;
+  if (msg.gridH) GRID_H = msg.gridH;
+
+  // Nothing from the previous round may leak into this one.
+  gameState = null;
+  stateAt = 0;
+  for (const k of Object.keys(renderPos)) delete renderPos[k];
+  for (const k of Object.keys(kickedBombRenderPos)) delete kickedBombRenderPos[k];
+  lastScoreHtml = null;
+  scoreboard.innerHTML = '';
+
+  // A text box left focused in the lobby would swallow the movement keys.
+  if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) {
+    document.activeElement.blur();
+  }
+
+  lobbyDiv.style.display = 'none';
+  bootModal.style.display = 'none';
+  gameDiv.style.display = 'grid';
+  roundEndDiv.style.display = 'none';
+  hideDiedOverlay();
+  gameDiv.classList.toggle('spectating', isSpectating);
+  updateSpectatorBanner();
+  resizeCanvas();
+  startTimer(msg.elapsedMs);
+  renderGameChat();
+  pushInput(true); // whatever is already held counts from the first tick
+}
+
+function onGameState(msg) {
+  // Grid is only sent when it changes — preserve the last known grid otherwise
+  if (!msg.grid && gameState) msg.grid = gameState.grid;
+  if (inLobby || !msg.grid) {
+    // A round is running that we were never shown the start of.
+    requestSync();
+    return;
+  }
+  // Sync grid dimensions if a new grid arrived with different size
+  if (msg.grid.length > 0) {
+    const newH = msg.grid.length;
+    const newW = msg.grid[0].length;
+    if (newH !== GRID_H || newW !== GRID_W) {
+      GRID_H = newH;
+      GRID_W = newW;
+      resizeCanvas();
+    }
+  }
+  // Detect local player death
+  const prevMe = gameState && myId ? gameState.players.find(p => p.id === myId) : null;
+  const nextMe = myId ? msg.players.find(p => p.id === myId) : null;
+  if (prevMe && prevMe.alive && nextMe && !nextMe.alive) {
+    // Check if there's already a winner (last player standing)
+    const alivePlayers = msg.players.filter(p => p.alive);
+    const winnerName = alivePlayers.length === 1 ? alivePlayers[0].name : null;
+    showDiedOverlay(winnerName);
+  }
+  noteSnapshot(msg);
+  gameState = msg;
+  updateScoreboard(msg.players);
+  if (quitModal.style.display !== 'none') renderBootList();
+}
+
 // --- Lobby UI ---
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function escapeHtml(str) {
+  return String(str == null ? '' : str).replace(/[&<>"']/g, c => HTML_ESCAPES[c]);
+}
+
 function playerThumb(p) {
   return p.sprite
-    ? `<img class="player-sprite-thumb" src="8%20bit%20originals/${encodeURIComponent(p.sprite)}" alt="${escapeHtml(p.name)}">`
-    : `<div class="player-color" style="background:${p.color || '#888'}"></div>`;
+    ? `<img class="player-sprite-thumb" src="${spriteUrl(p.sprite)}" alt="">`
+    : `<div class="player-color" style="background:${escapeHtml(p.color || '#888')}"></div>`;
+}
+
+// The ✕ on everyone else's tag. Anyone can boot anyone — it's how a seat that
+// is stuck on someone who isn't really there gets cleared.
+function bootButton(p) {
+  if (p.id === myId) return '';
+  return `<button type="button" class="boot-btn" data-boot="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}"` +
+    ` title="Boot ${escapeHtml(p.name)}" aria-label="Boot ${escapeHtml(p.name)}">✕</button>`;
+}
+
+function setHtml(el, html) {
+  if (el.__html !== html) {
+    el.innerHTML = html;
+    el.__html = html;
+  }
+}
+
+function renderWaitingQueue(data) {
+  if (data.waiting && data.waiting.length > 0) {
+    waitingQueue.style.display = 'block';
+    setHtml(waitingQueue, `<p class="waiting-label">Up next:</p>` +
+      data.waiting.map((p, i) =>
+        `<div class="player-tag waiting-tag${p.id === myId ? ' player-me' : ''}">${playerThumb(p)}` +
+        `<span class="player-name">${escapeHtml(p.name)}</span><span style="color:#aaa;">#${i + 1}</span>${bootButton(p)}</div>`
+      ).join(''));
+  } else {
+    waitingQueue.style.display = 'none';
+    setHtml(waitingQueue, '');
+  }
 }
 
 function updateLobbyUI(data) {
+  lobbyOptions.style.display = '';
+  startBtn.style.display = '';
+
   // Active player list — show checkmark for ready players
-  playerList.innerHTML = data.players.map(p =>
-    `<div class="player-tag">
+  setHtml(playerList, data.players.map(p =>
+    `<div class="player-tag${p.id === myId ? ' player-me' : ''}">
       ${playerThumb(p)}
-      <span>${escapeHtml(p.name)}</span>
+      <span class="player-name">${escapeHtml(p.name)}</span>
       <span class="ready-check${p.ready ? ' ready-check-on' : ''}">✓</span>
       <span style="color:#ffd700;">${p.wins}W</span>
+      ${bootButton(p)}
     </div>`
-  ).join('');
+  ).join(''));
 
-  // Waiting queue
-  const waitingSection = document.getElementById('waiting-queue');
-  if (data.waiting && data.waiting.length > 0) {
-    waitingSection.style.display = 'block';
-    waitingSection.innerHTML = `<p class="waiting-label">Up next:</p>` +
-      data.waiting.map((p, i) =>
-        `<div class="player-tag waiting-tag">${playerThumb(p)}<span>${escapeHtml(p.name)}</span><span style="color:#aaa;">#${i + 1}</span></div>`
-      ).join('');
-  } else {
-    waitingSection.style.display = 'none';
-    waitingSection.innerHTML = '';
-  }
+  renderWaitingQueue(data);
 
   // Map select
   if (mapSelect.children.length !== data.maps.length) {
     mapSelect.innerHTML = data.maps.map(m =>
-      `<option value="${m.index}">${m.name} — ${m.description}</option>`
+      `<option value="${m.index}">${escapeHtml(m.name)} — ${escapeHtml(m.description)}</option>`
     ).join('');
   }
-  mapSelect.value = data.selectedMap;
+  serverSelectedMap = data.selectedMap;
+  if (document.activeElement !== mapSelect) mapSelect.value = data.selectedMap;
 
   // Large-map badge
   let largeMapNote = document.getElementById('large-map-note');
@@ -479,13 +733,15 @@ function updateLobbyUI(data) {
     largeMapNote.style.display = 'none';
   }
 
-  // Drop rate
-  dropRate.value = data.itemDropRate;
-  dropRateVal.textContent = data.itemDropRate + '%';
+  // Drop rate — don't fight the slider while this player is dragging it
+  if (!draggingDropRate) {
+    dropRate.value = data.itemDropRate;
+    dropRateVal.textContent = data.itemDropRate + '%';
+  }
 
   // Ready button state
   const me = data.players.find(p => p.id === myId);
-  const iAmReady = me && me.ready;
+  const iAmReady = !!(me && me.ready);
   const readyCount = data.players.filter(p => p.ready).length;
   const total = data.players.length;
 
@@ -507,13 +763,15 @@ function updateLobbyUI(data) {
     hint.className = 'waiting-label';
     startBtn.insertAdjacentElement('beforebegin', hint);
   }
+  hint.style.display = '';
   hint.textContent = total >= 2
     ? `${readyCount} / ${total} ready`
     : '';
 }
 
 // --- Died overlay ---
-let diedOverlayTimeout = null;
+let diedFadeTimer = null;
+let diedHideTimer = null;
 function showDiedOverlay(winnerName) {
   const el = document.getElementById('died-overlay');
   const winnerEl = document.getElementById('died-winner');
@@ -525,58 +783,67 @@ function showDiedOverlay(winnerName) {
   }
   el.style.display = 'flex';
   el.style.opacity = '1';
-  clearTimeout(diedOverlayTimeout);
+  clearTimeout(diedFadeTimer);
+  clearTimeout(diedHideTimer);
   // Fade out after 3s — round end will also hide it
-  diedOverlayTimeout = setTimeout(() => { el.style.opacity = '0'; }, 3000);
-  setTimeout(() => { el.style.display = 'none'; el.style.opacity = '1'; }, 3800);
+  diedFadeTimer = setTimeout(() => { el.style.opacity = '0'; }, 3000);
+  diedHideTimer = setTimeout(() => { el.style.display = 'none'; el.style.opacity = '1'; }, 3800);
 }
 function hideDiedOverlay() {
-  clearTimeout(diedOverlayTimeout);
+  clearTimeout(diedFadeTimer);
+  clearTimeout(diedHideTimer);
   const el = document.getElementById('died-overlay');
   el.style.display = 'none';
   el.style.opacity = '1';
 }
 
-function updateSpectatorBanner(queuePosition) {
-  const banner = document.getElementById('spectator-banner');
-  banner.style.display = 'block';
-  banner.textContent = `👁 Watching • You're #${queuePosition} in queue`;
+function updateSpectatorBanner() {
+  if (!isSpectating) {
+    spectatorBanner.style.display = 'none';
+    return;
+  }
+  spectatorBanner.style.display = 'block';
+  spectatorBanner.textContent = queuePosition > 0
+    ? `👁 Watching • You're #${queuePosition} in queue`
+    : '👁 Watching';
 }
 
 function updateSpectatorLobbyUI(data) {
   // Spectator sees a stripped-down waiting screen
-  joinSection.style.display = 'none';
-  lobbyInfo.style.display = 'block';
-  const myPos = data.waiting ? data.waiting.findIndex(p => p.id === myId) + 1 : 0;
-  playerList.innerHTML =
-    `<p class="waiting-label" style="color:#ffd700;margin-bottom:8px;">You're #${myPos} in queue — you'll join next round!</p>` +
-    `<p class="waiting-label">Currently playing:</p>` +
+  const myPos = data.waiting.findIndex(p => p.id === myId) + 1;
+  queuePosition = myPos;
+  const full = data.players.length >= (data.maxPlayers || 8);
+  setHtml(playerList,
+    `<p class="waiting-label" style="color:#ffd700;margin-bottom:8px;">You're #${myPos} in queue — ` +
+    (full ? `the game is full, you'll get the next free place.` : `you'll join next round!`) + `</p>` +
+    `<p class="waiting-label">In the game:</p>` +
     data.players.map(p =>
-      `<div class="player-tag">${playerThumb(p)}<span>${escapeHtml(p.name)}</span><span style="color:#ffd700;">${p.wins}W</span></div>`
-    ).join('');
+      `<div class="player-tag">${playerThumb(p)}<span class="player-name">${escapeHtml(p.name)}</span>` +
+      `<span style="color:#ffd700;">${p.wins}W</span>${bootButton(p)}</div>`
+    ).join(''));
+  renderWaitingQueue(data);
 
   // Hide controls spectators shouldn't see
-  document.querySelector('.lobby-options').style.display = 'none';
+  lobbyOptions.style.display = 'none';
   startBtn.style.display = 'none';
-}
-
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  const hint = document.getElementById('ready-hint');
+  if (hint) hint.style.display = 'none';
 }
 
 // Returns an icon badge — uses URL directly so mobile browsers load it lazily without a .complete check
 function iconBadge(sym, cssClass, label) {
   if (iconUrls[sym]) {
-    return `<img src="${iconUrls[sym]}" alt="${label}" title="${label}" class="pu-badge-icon-standalone">`;
+    return `<img src="${iconUrls[sym]}" alt="${escapeHtml(label)}" title="${escapeHtml(label)}" class="pu-badge-icon-standalone">`;
   }
-  return `<span class="pu-badge ${cssClass}" title="${label}">${label}</span>`;
+  return `<span class="pu-badge ${cssClass}" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`;
 }
 
 // --- Scoreboard with powerup badges ---
+// State arrives 20 times a second but the scoreboard rarely changes; only touch
+// the DOM when it actually has (rebuilding it each time re-decodes every sprite).
+let lastScoreHtml = null;
 function updateScoreboard(players) {
-  scoreboard.innerHTML = players.map(p => {
+  const html = players.map(p => {
     const isMe = p.id === myId;
     const badges = [];
 
@@ -584,14 +851,14 @@ function updateScoreboard(players) {
     else if (p.bombRange > 1) badges.push(iconBadge('F', 'pu-fire', `F:${p.bombRange}`));
     if (p.maxBombs > 1)   badges.push(iconBadge('B',  'pu-bomb',   `B:${p.maxBombs}`));
     if (p.speed > 1)      badges.push(iconBadge('S',  'pu-speed',  `S:${p.speed}`));
-    if (p.hasRemote)      badges.push(iconBadge('RC', 'pu-remote', 'RC'));
     if (p.hasKick)        badges.push(iconBadge('K',  'pu-kick',   'K'));
     if (p.hasShield)      badges.push(iconBadge('SH', 'pu-shield', 'SH'));
     if (p.curse)          badges.push(`<span class="pu-badge pu-curse" title="Cursed">☠</span>`);
+    if (p.alive && p.connected === false) badges.push(`<span class="pu-badge pu-offline" title="Connection lost">offline</span>`);
 
     const thumb = p.sprite
-      ? `<img class="score-sprite" src="8%20bit%20originals/${encodeURIComponent(p.sprite)}" alt="">`
-      : `<div class="score-color" style="background:${p.color}"></div>`;
+      ? `<img class="score-sprite" src="${spriteUrl(p.sprite)}" alt="">`
+      : `<div class="score-color" style="background:${escapeHtml(p.color)}"></div>`;
     return `<div class="score-entry ${p.alive ? '' : 'score-dead'}${isMe ? ' score-me' : ''}">
       ${thumb}
       <span class="score-name">${escapeHtml(p.name)}</span>
@@ -599,29 +866,36 @@ function updateScoreboard(players) {
       <span class="score-stats">${p.wins}W ${p.score}P</span>
     </div>`;
   }).join('');
+  if (html === lastScoreHtml) return;
+  lastScoreHtml = html;
+  scoreboard.innerHTML = html;
+  gameHeader.classList.toggle('crowded', players.length > 4);
 }
 
 // --- Round End ---
 function showRoundEnd(msg) {
   hideDiedOverlay(); // clear the in-game overlay — round-end handles it from here
+  quitModal.style.display = 'none';
+  releaseAllInput();
 
   // If the local player died this round, show "You died!" inside the round-end overlay
-  // so both messages stay visible together for the full 4-second round-end screen
+  // so both messages stay visible together for the full round-end screen
   const roundEndDied = document.getElementById('roundEndDied');
   const iDied = myId && gameState && gameState.players.some(p => p.id === myId && !p.alive);
   roundEndDied.style.display = (iDied && !msg.draw) ? 'block' : 'none';
 
   roundEndDiv.style.display = 'flex';
-  if (msg.draw) {
+  if (msg.draw || !msg.winner) {
     roundEndText.textContent = 'DRAW!';
     roundEndText.style.color = '#ffd700';
   } else {
     roundEndText.textContent = `${msg.winner.name} WINS!`;
-    roundEndText.style.color = msg.winner.color;
+    // Black on a near-black overlay is invisible — fall back to white
+    roundEndText.style.color = /^#2222/.test(msg.winner.color || '') ? '#fff' : msg.winner.color;
   }
 }
 
-// --- Quit Button ---
+// --- Quit / Leave / Boot ---
 // touchstart fires instantly on mobile; preventDefault on it cancels the 300ms synthetic click
 // so we won't double-fire. The plain click handler catches desktop mice.
 function addTapHandler(el, fn) {
@@ -629,87 +903,203 @@ function addTapHandler(el, fn) {
   el.addEventListener('click', fn);
 }
 
-function doCancel() { quitModal.style.display = 'none'; }
-function doQuit() { window.location.reload(); }
+// Tell the server we're going (so the seat is freed immediately rather than
+// held for a reconnect), then reload to a clean join screen.
+function leaveGame() {
+  wantJoined = false;
+  markSession(false);
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  let reloaded = false;
+  const reload = () => {
+    if (reloaded) return;
+    reloaded = true;
+    window.location.reload();
+  };
+  if (ws && ws.readyState === 1) {
+    leaveDone = reload;
+    send({ type: 'leave' });
+    setTimeout(reload, 600); // don't wait on an answer that may never come
+  } else {
+    reload();
+  }
+}
 
-addTapHandler(quitBtn, () => { quitModal.style.display = 'flex'; });
-addTapHandler(document.getElementById('quitCancel'), doCancel);
-addTapHandler(document.getElementById('quitConfirm'), doQuit);
+function openQuitModal() {
+  renderBootList();
+  quitModal.style.display = 'flex';
+}
+function closeQuitModal() { quitModal.style.display = 'none'; }
+
+// Everyone else in the round, each with a Boot button.
+function renderBootList() {
+  const section = document.getElementById('quitBootSection');
+  const list = document.getElementById('quitBootList');
+  const others = gameState ? gameState.players.filter(p => p.id !== myId) : [];
+  section.style.display = others.length ? 'block' : 'none';
+  setHtml(list, others.map(p =>
+    `<div class="boot-row">${playerThumb(p)}<span class="player-name">${escapeHtml(p.name)}</span>` +
+    `<span class="boot-status">${p.connected === false ? 'offline' : (p.alive ? '' : 'out')}</span>` +
+    `<button type="button" class="boot-row-btn" data-boot="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}">Boot</button></div>`
+  ).join(''));
+}
+
+let bootTarget = null;
+function askBoot(id, name) {
+  bootTarget = id;
+  document.getElementById('bootModalText').textContent = `Boot ${name} from the game?`;
+  bootModal.style.display = 'flex';
+}
+function closeBootModal() {
+  bootTarget = null;
+  bootModal.style.display = 'none';
+}
+
+// Boot buttons are re-created whenever the lists re-render, so listen on the
+// containers rather than on the buttons themselves.
+function onBootClick(e) {
+  const btn = e.target.closest ? e.target.closest('[data-boot]') : null;
+  if (!btn) return;
+  e.preventDefault();
+  askBoot(btn.dataset.boot, btn.dataset.name || 'this player');
+}
+lobbyInfo.addEventListener('click', onBootClick);
+document.getElementById('quitBootList').addEventListener('click', onBootClick);
+
+addTapHandler(quitBtn, openQuitModal);
+addTapHandler(document.getElementById('quitCancel'), closeQuitModal);
+addTapHandler(document.getElementById('quitConfirm'), leaveGame);
+addTapHandler(document.getElementById('bootCancel'), closeBootModal);
+addTapHandler(document.getElementById('bootConfirm'), () => {
+  if (bootTarget) send({ type: 'boot', targetId: bootTarget });
+  closeBootModal();
+  closeQuitModal();
+});
+// Tapping the dimmed backdrop dismisses a dialog
+quitModal.addEventListener('click', (e) => { if (e.target === quitModal) closeQuitModal(); });
+bootModal.addEventListener('click', (e) => { if (e.target === bootModal) closeBootModal(); });
 
 // --- Canvas Resize ---
+// The board fills whatever room the layout leaves for it: #game-main minus the
+// header. Measuring the real boxes (rather than guessing from the window size)
+// keeps it right in every orientation, with any number of scoreboard rows.
 function resizeCanvas() {
-  const headerH = gameHeader.offsetHeight || 44;
-  const isLandscape = window.innerWidth > window.innerHeight;
-  const isTouchDevice = window.matchMedia('(pointer: coarse)').matches;
-
-  let availW, availH;
-  if (isTouchDevice && isLandscape) {
-    // Landscape: dpad on left, bomb on right — measure their widths
-    const dpadW = ctrlDpad.offsetWidth || 164;
-    const bombW = ctrlBomb.offsetWidth || 114;
-    availW = window.innerWidth - dpadW - bombW;
-    availH = window.innerHeight - headerH;
-  } else if (isTouchDevice || window.innerWidth <= 600) {
-    // Portrait: controls sit below as a separate grid row
-    const ctrlH = ctrlDpad.offsetHeight || 0;
-    availW = window.innerWidth;
-    availH = window.innerHeight - headerH - ctrlH;
-  } else {
-    // Desktop: full window minus header
-    availW = window.innerWidth;
-    availH = window.innerHeight - headerH;
-  }
+  if (inLobby) return;
+  const headerH = gameHeader.offsetHeight;
+  const availW = gameMain.clientWidth;
+  const availH = gameMain.clientHeight - headerH;
+  if (availW <= 0 || availH <= 0) return;
+  gameMain.style.setProperty('--header-h', headerH + 'px');
 
   const targetW = GRID_W * TILE;
   const targetH = GRID_H * TILE;
 
   scale = Math.min(availW / targetW, availH / targetH);
-  scale = Math.max(scale, 0.3); // never go below 30% scale
-  canvas.width = Math.floor(targetW * scale);
-  canvas.height = Math.floor(targetH * scale);
-  canvas.style.width = canvas.width + 'px';
-  canvas.style.height = canvas.height + 'px';
+  const w = Math.max(1, Math.floor(targetW * scale));
+  const h = Math.max(1, Math.floor(targetH * scale));
+  // Assigning width/height clears the canvas, so only do it on a real change.
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+  }
 }
 
-window.addEventListener('resize', () => {
-  if (!inLobby) resizeCanvas();
-});
+window.addEventListener('resize', resizeCanvas);
+window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 150));
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resizeCanvas);
+if (typeof ResizeObserver !== 'undefined') {
+  // Catches everything else: the scoreboard wrapping onto another row, the
+  // touch controls appearing when a spectator is promoted, and so on.
+  const ro = new ResizeObserver(resizeCanvas);
+  ro.observe(gameMain);
+  ro.observe(gameHeader);
+}
 
-window.addEventListener('orientationchange', () => {
-  if (!inLobby) setTimeout(resizeCanvas, 150);
-});
-
-// --- Client-side interpolation state ---
-// Tracks smooth render positions for each player, updated every animation frame
-const renderPos = {}; // playerId → { rx, ry }
+// --- Client-side motion smoothing ---
+// The server sends positions 20 times a second; the screen redraws 60. Between
+// snapshots each player is carried forward at their known speed, so movement is
+// smooth without being shown late. When a new snapshot disagrees with where we
+// had drawn someone (they stopped or turned), the difference is eased away over
+// a few frames instead of snapping.
+const renderPos = {};           // playerId → { rx, ry, ox, oy }  drawn position + correction still being eased out
 const kickedBombRenderPos = {}; // "x,y,dx,dy" → current client-side moveProgress
+let stateAt = 0;                // performance.now() when gameState arrived
 let lastRenderTime = null;
+const MAX_LEAD = 0.35;          // tiles a player may be carried past the tile they were heading for
+const CORRECTION_TC = 0.06;     // seconds — time constant for easing corrections away
+
+function playerSpeed(p) {
+  const base = 4 + (p.speed - 1) * 1.2; // tiles per second — same formula as the server
+  return p.curse === 'autoSpeed' ? base * 1.8 : base;
+}
+
+function tileIsOpen(state, x, y) {
+  const row = state.grid[y];
+  if (!row || row[x] !== '_') return false;
+  if (state.bombs.some(b => b.x === x && b.y === y)) return false;
+  return !state.players.some(o => o.alive && !o.moving && o.x === x && o.y === y);
+}
+
+// Where player p should be drawn `elapsed` seconds after the snapshot it came in.
+function predictPosition(state, p, elapsed) {
+  if (!p.moving || !p.alive) return { x: p.x, y: p.y };
+  const dx = p.targetX - p.x;
+  const dy = p.targetY - p.y;
+  const prog = p.moveProgress + playerSpeed(p) * elapsed;
+  if (prog <= 1) return { x: p.x + dx * prog, y: p.y + dy * prog };
+
+  // Reached the tile they were heading for. Someone on the move usually keeps
+  // going, so carry on a little way if the tile beyond is open; for ourselves
+  // we know whether a direction is still being held.
+  let keepsGoing = p.curse !== 'autoSpeed' && p.connected !== false;
+  if (keepsGoing && p.id === myId) keepsGoing = !!sentDir;
+  if (keepsGoing && tileIsOpen(state, p.targetX + dx, p.targetY + dy)) {
+    const lead = Math.min(prog - 1, MAX_LEAD);
+    return { x: p.targetX + dx * lead, y: p.targetY + dy * lead };
+  }
+  return { x: p.targetX, y: p.targetY };
+}
+
+// A new snapshot is about to replace gameState: note where everyone was drawn
+// so the hand-over to the new prediction is seamless.
+function noteSnapshot(next) {
+  const now = performance.now();
+  for (const p of next.players) {
+    const r = renderPos[p.id];
+    const start = predictPosition(next, p, 0);
+    if (!r) {
+      renderPos[p.id] = { rx: start.x, ry: start.y, ox: 0, oy: 0 };
+      continue;
+    }
+    r.ox = r.rx - start.x;
+    r.oy = r.ry - start.y;
+    // Too far to be a correction (new round, respawn): just go there.
+    if (Math.abs(r.ox) + Math.abs(r.oy) > 1.25) { r.ox = 0; r.oy = 0; }
+  }
+  for (const id of Object.keys(renderPos)) {
+    if (!next.players.some(p => p.id === id)) delete renderPos[id];
+  }
+  stateAt = now;
+}
 
 function updateRenderPositions(now) {
   if (!gameState) return;
-  const dt = lastRenderTime ? (now - lastRenderTime) / 1000 : 0;
+  const dt = lastRenderTime ? Math.min((now - lastRenderTime) / 1000, 0.1) : 0;
   lastRenderTime = now;
+  // If snapshots stop arriving, stop carrying people forward after a moment.
+  const elapsed = Math.min(Math.max((now - stateAt) / 1000, 0), 0.15);
+  const decay = Math.exp(-dt / CORRECTION_TC);
 
-  // Interpolate player positions
   gameState.players.forEach(p => {
-    if (!renderPos[p.id]) {
-      renderPos[p.id] = { rx: p.x, ry: p.y };
-    }
-    const r = renderPos[p.id];
-
-    if (p.moving) {
-      // Advance client-side interpolation at the same speed as the server
-      const baseSpeed = 4 + (p.speed - 1) * 1.2;
-      // Use server moveProgress as a lower bound so we never lag behind
-      const clientProgress = p.moveProgress + baseSpeed * dt;
-      const prog = Math.min(clientProgress, 1);
-      r.rx = p.x + (p.targetX - p.x) * prog;
-      r.ry = p.y + (p.targetY - p.y) * prog;
-    } else {
-      // Not moving — snap to confirmed tile position
-      r.rx = p.x;
-      r.ry = p.y;
-    }
+    const pred = predictPosition(gameState, p, elapsed);
+    let r = renderPos[p.id];
+    if (!r) r = renderPos[p.id] = { rx: pred.x, ry: pred.y, ox: 0, oy: 0 };
+    r.ox *= decay;
+    r.oy *= decay;
+    r.rx = pred.x + r.ox;
+    r.ry = pred.y + r.oy;
   });
 
   // Interpolate kicked bomb positions — same speed as base player (4 tiles/sec)
@@ -723,7 +1113,7 @@ function updateRenderPositions(now) {
       kickedBombRenderPos[key] = kb.moveProgress;
     }
     // Advance client-side progress, but never exceed 1 (we don't know next tile yet)
-    kickedBombRenderPos[key] = Math.min(kickedBombRenderPos[key] + KICK_SPEED * dt, 0.999);
+    kickedBombRenderPos[key] = Math.min(Math.max(kickedBombRenderPos[key], kb.moveProgress) + KICK_SPEED * dt, 0.999);
   });
   // Clean up entries for kicked bombs that are no longer active
   for (const key of Object.keys(kickedBombRenderPos)) {
@@ -734,7 +1124,8 @@ function updateRenderPositions(now) {
 // --- Rendering ---
 function render(now) {
   requestAnimationFrame(render);
-  if (inLobby || !gameState) return;
+  if (inLobby || !gameState || !gameState.grid) return;
+  if (typeof now !== 'number') now = performance.now();
 
   updateRenderPositions(now);
 
@@ -743,8 +1134,10 @@ function render(now) {
 
   // Draw grid
   for (let y = 0; y < GRID_H; y++) {
+    const row = gameState.grid[y];
+    if (!row) continue;
     for (let x = 0; x < GRID_W; x++) {
-      const tile = gameState.grid[y][x];
+      const tile = row[x];
       const px = x * s;
       const py = y * s;
 
@@ -804,7 +1197,7 @@ function render(now) {
   );
   gameState.bombs.forEach(b => {
     if (kickedBombPositions.has(`${b.x},${b.y}`)) return;
-    drawBomb(b.x * s, b.y * s, s, b.timer, b.remote);
+    drawBomb(b.x * s, b.y * s, s, b.timer);
   });
 
   // Draw kicked bombs at their smooth interpolated positions
@@ -813,14 +1206,14 @@ function render(now) {
     const prog = kickedBombRenderPos[key] ?? kb.moveProgress;
     const rx = kb.x + kb.dx * prog;
     const ry = kb.y + kb.dy * prog;
-    drawBomb(rx * s, ry * s, s, kb.timer, kb.remote);
+    drawBomb(rx * s, ry * s, s, kb.timer);
   });
 
   // Draw explosions
   gameState.explosions.forEach(e => {
     const px = e.x * s;
     const py = e.y * s;
-    const intensity = e.timer / 0.5;
+    const intensity = Math.max(0, Math.min(1, e.timer / 0.5));
     ctx.fillStyle = `rgba(255, ${Math.floor(100 + 155 * intensity)}, 0, ${0.5 + 0.5 * intensity})`;
     ctx.fillRect(px, py, s, s);
     // Bright center
@@ -848,13 +1241,17 @@ function drawPlayer(px, py, s, p) {
   // Invincibility flash
   if (p.invincibleTimer > 0 && Math.floor(Date.now() / 100) % 2 === 0) return;
 
+  // Someone whose connection has dropped is drawn faded until they're back
+  const offline = p.connected === false;
+  if (offline) ctx.globalAlpha = 0.45;
+
   // Shadow
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   ctx.beginPath();
   ctx.ellipse(cx, py + s * 0.92, s * 0.32, s * 0.08, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  const img = p.sprite ? spriteImages[p.sprite] : null;
+  const img = spriteImage(p.sprite);
 
   if (img && img.complete && img.naturalWidth > 0) {
     // --- Sprite image rendering ---
@@ -947,9 +1344,11 @@ function drawPlayer(px, py, s, p) {
       ctx.fill();
     }
   }
+
+  if (offline) ctx.globalAlpha = 1;
 }
 
-function drawBomb(px, py, s, timer, remote) {
+function drawBomb(px, py, s, timer) {
   const cx = px + s / 2;
   const cy = py + s / 2;
   const r = s * 0.32;
@@ -958,7 +1357,7 @@ function drawBomb(px, py, s, timer, remote) {
   const pulse = 1 + Math.sin(Date.now() / 100) * 0.06;
 
   // Bomb body
-  ctx.fillStyle = remote ? '#4444aa' : '#222';
+  ctx.fillStyle = '#222';
   ctx.beginPath();
   ctx.arc(cx, cy + 2, r * pulse, 0, Math.PI * 2);
   ctx.fill();
@@ -996,12 +1395,12 @@ function drawPowerup(px, py, s, kind) {
 
   const colors = {
     fireUp: '#ff4444', bombUp: '#4444ff', speedUp: '#44bb44',
-    fullFire: '#ff8800', remote: '#8844ff', kick: '#bbbb44',
+    fullFire: '#ff8800', kick: '#bbbb44',
     skull: '#6b2fa0', shield: '#00cccc'
   };
   const symbols = {
     fireUp: 'F', bombUp: 'B', speedUp: 'S',
-    fullFire: 'FF', remote: 'RC', kick: 'K',
+    fullFire: 'FF', kick: 'K',
     skull: 'SK', shield: 'SH'
   };
 
@@ -1045,80 +1444,121 @@ function drawPowerup(px, py, s, kind) {
 }
 
 // --- Input Handling ---
-const keysDown = {};
-let moveInterval = null;
+//
+// Movement is reported to the server as "what is being held", and only when
+// that changes — not as a stream of single steps. The server keeps the player
+// moving for as long as a direction is held and stops them at the end of the
+// tile they're on when it's released. That is what makes turning and stopping
+// immediate: there is no backlog of queued steps to play out first.
+const DIR_KEYS = {
+  arrowup: 'up', w: 'up',
+  arrowdown: 'down', s: 'down',
+  arrowleft: 'left', a: 'left',
+  arrowright: 'right', d: 'right'
+};
+const OPPOSITE = { up: 'down', down: 'up', left: 'right', right: 'left' };
+
+const heldKeys = [];  // direction keys currently down, oldest first
+let touchDir = null;  // direction from the joystick / d-pad
+let sentDir = null;   // what the server was last told
+let sentAlt = null;
+
+// The newest key wins. If an older key on the other axis is still held it is
+// sent along as a fallback: holding Right and tapping Up early takes the next
+// opening upward, and carries on right until there is one.
+function currentInput() {
+  if (touchDir) return { dir: touchDir, alt: null };
+  if (heldKeys.length === 0) return { dir: null, alt: null };
+  const dir = DIR_KEYS[heldKeys[heldKeys.length - 1]];
+  let alt = null;
+  for (let i = heldKeys.length - 2; i >= 0; i--) {
+    const d = DIR_KEYS[heldKeys[i]];
+    if (d !== dir && d !== OPPOSITE[dir]) { alt = d; break; }
+  }
+  return { dir, alt };
+}
+
+// force: send even if unchanged (the server forgets what was held at the start
+// of each round and after a reconnect).
+function pushInput(force) {
+  const { dir, alt } = currentInput();
+  if (!force && dir === sentDir && alt === sentAlt) return;
+  sentDir = dir;
+  sentAlt = alt;
+  if (inLobby) return;
+  const msg = { type: 'input', action: 'dir', dir };
+  if (alt) msg.alt = alt;
+  send(msg);
+}
+
+function setTouchDir(dir) {
+  touchDir = dir;
+  pushInput();
+}
+
+// Let go of everything: used when focus is lost, the round ends, the screen
+// changes or the connection drops — anywhere a "key up" might never arrive.
+function releaseAllInput() {
+  heldKeys.length = 0;
+  touchDir = null;
+  window.dispatchEvent(new Event('bomberman:releaseInput'));
+  pushInput();
+}
+
+function dropBomb() {
+  if (!inLobby) send({ type: 'input', action: 'bomb' });
+}
+
+function isTyping() {
+  const el = document.activeElement;
+  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+}
 
 document.addEventListener('keydown', (e) => {
-  // Don't intercept keypresses when any chat input is focused
-  if (document.activeElement === document.getElementById('game-chat-input') ||
-      document.activeElement === document.getElementById('lobby-chat-input')) return;
+  // Close dialogs with Escape
+  if (e.key === 'Escape') {
+    closeBootModal();
+    closeQuitModal();
+    return;
+  }
 
   if (inLobby) {
-    if (e.key === 'Enter' && document.activeElement === nameInput) {
-      joinBtn.click();
-    }
+    if (e.key === 'Enter' && document.activeElement === nameInput) joinBtn.click();
     return;
   }
 
-  // Close quit modal with Escape
-  if (e.key === 'Escape') {
-    quitModal.style.display = 'none';
-    return;
-  }
+  // Don't intercept keypresses while typing a chat message
+  if (isTyping() || e.ctrlKey || e.metaKey || e.altKey) return;
 
-  const key = e.key.toLowerCase();
-  if (keysDown[key]) return;
-  keysDown[key] = true;
+  const key = (e.key || '').toLowerCase();
 
   // Bomb
   if (key === ' ' || key === 'spacebar') {
     e.preventDefault();
-    send({ type: 'input', action: 'bomb' });
+    if (!e.repeat) dropBomb();
     return;
   }
 
   // Movement
-  const dir = getDirection(key);
-  if (dir) {
+  if (DIR_KEYS[key]) {
     e.preventDefault();
-    send({ type: 'input', action: 'move', dir });
-    startMoveRepeat(key);
+    if (!heldKeys.includes(key)) {
+      heldKeys.push(key);
+      pushInput();
+    }
   }
 });
 
 document.addEventListener('keyup', (e) => {
-  const key = e.key.toLowerCase();
-  delete keysDown[key];
-  // If no movement keys held, stop repeat
-  if (!getHeldDirection()) {
-    clearInterval(moveInterval);
-    moveInterval = null;
+  const i = heldKeys.indexOf((e.key || '').toLowerCase());
+  if (i !== -1) {
+    heldKeys.splice(i, 1);
+    pushInput();
   }
 });
 
-function getDirection(key) {
-  if (key === 'arrowup' || key === 'w') return 'up';
-  if (key === 'arrowdown' || key === 's') return 'down';
-  if (key === 'arrowleft' || key === 'a') return 'left';
-  if (key === 'arrowright' || key === 'd') return 'right';
-  return null;
-}
-
-function getHeldDirection() {
-  for (const key of Object.keys(keysDown)) {
-    const dir = getDirection(key);
-    if (dir) return dir;
-  }
-  return null;
-}
-
-function startMoveRepeat(key) {
-  if (moveInterval) clearInterval(moveInterval);
-  moveInterval = setInterval(() => {
-    const dir = getHeldDirection();
-    if (dir) send({ type: 'input', action: 'move', dir });
-  }, 120);
-}
+// A key released while another window has focus never reports its key-up.
+window.addEventListener('blur', releaseAllInput);
 
 // --- Mobile control type (Joystick or D-Pad) ---
 // Choice is exposed to the joystick + dpad handlers below so they can no-op when
@@ -1141,6 +1581,7 @@ function applyControlType() {
 
 function setControlType(type) {
   if (type !== 'joystick' && type !== 'dpad') return;
+  releaseAllInput();
   controlType = type;
   try { localStorage.setItem('bomberman_control_type', type); } catch (e) {}
   applyControlType();
@@ -1157,20 +1598,31 @@ applyControlType();
 // thumb first lands on becomes neutral; the ring + knob are drawn there and
 // removed on lift, so the next touch builds a fresh joystick somewhere else.
 //
-// The ring is decoration, not a boundary — pushing past it just keeps moving.
-//
-// Strictly four directions, nothing diagonal. Whichever quadrant the thumb is
-// in is the direction, and crossing a quadrant boundary switches immediately —
-// no guard band, and no need to come back toward neutral first. Sliding from
-// straight up over to the right starts moving right the moment the thumb
-// passes the diagonal. The knob matches: it sits at the centre or at one of
+// Strictly four directions, nothing diagonal: whichever quadrant the thumb is
+// in is the direction. The knob matches — it sits at the centre or in one of
 // four cardinal slots, never in a corner, so what you see is what's being sent.
+//
+// Three things keep it precise under a real thumb:
+//
+//   • The centre follows. Push further than FOLLOW_RADIUS and the neutral point
+//     is dragged along behind the thumb, so however far it has wandered, turning
+//     round is always the same short flick back — never a long trip home first.
+//
+//   • Sticky edges. To switch between horizontal and vertical the new axis has
+//     to win by a clear margin, and letting go needs the thumb well inside the
+//     dead zone. A thumb resting near a diagonal or near the centre therefore
+//     holds its direction instead of flickering between two.
+//
+//   • It only reports changes. The server keeps moving while a direction is
+//     held, so there is no repeat timer here and nothing queued up to overshoot
+//     with when the thumb lifts.
 (function () {
-  // ── Tuning constants ─────────────────────────────────────────────────────
-  const DEAD_ZONE    = 20;   // px around neutral — no movement, direction released
-  const KNOB_OFFSET  = 35;   // px from centre to a cardinal slot (visual only)
-  const REPEAT_DELAY = 150;  // ms a direction must be held before it auto-repeats
-  const REPEAT_MS    = 150;  // ms between auto-repeats
+  // ── Tuning constants (px) ────────────────────────────────────────────────
+  const ENGAGE_RADIUS  = 14;   // push this far from neutral to start moving
+  const RELEASE_RADIUS = 8;    // come back inside this to stop
+  const FOLLOW_RADIUS  = 40;   // beyond this the neutral point trails the thumb
+  const AXIS_BIAS      = 1.2;  // new axis must exceed the current one by 20% to take over
+  const KNOB_OFFSET    = 35;   // centre → cardinal slot (visual only)
 
   const joystickRoot  = document.getElementById('joystick');
   const joystickZone  = document.getElementById('joystick-zone');
@@ -1179,70 +1631,22 @@ applyControlType();
   if (!joystickRoot || !joystickZone || !joystickStick || !joystickKnob) return;
 
   // ── State ─────────────────────────────────────────────────────────────────
-  let pointerId   = null;  // touch identifier (or 'mouse') owning the joystick
-  let originX     = 0;     // neutral position, viewport coords
-  let originY     = 0;
-  let joyDir      = null;  // 'up' | 'down' | 'left' | 'right' | null
-  let repeating   = false; // true once auto-repeat has taken over
-  let delayTimer  = null;
-  let repeatTimer = null;
+  let pointerId = null;  // touch identifier (or 'mouse') owning the joystick
+  let originX   = 0;     // neutral position, viewport coords
+  let originY   = 0;
+  let zoneLeft  = 0;     // #joystick-zone's corner, measured when the stick spawns
+  let zoneTop   = 0;
+  let joyDir    = null;  // 'up' | 'down' | 'left' | 'right' | null
 
   // ── Direction snapping ────────────────────────────────────────────────────
-
-  // Pure quadrant snap — the only thing that matters is which of the four
-  // wedges the thumb is in. No memory of the previous direction, so a switch
-  // takes effect the instant the diagonal is crossed.
-  function snap4(dx, dy) {
-    return Math.abs(dx) >= Math.abs(dy)
-      ? (dx > 0 ? 'right' : 'left')
-      : (dy > 0 ? 'down'  : 'up');
-  }
-
-  // ── Movement ──────────────────────────────────────────────────────────────
-
-  function stopTimers() {
-    clearTimeout(delayTimer);
-    clearInterval(repeatTimer);
-    delayTimer  = null;
-    repeatTimer = null;
-    repeating   = false;
-  }
-
-  // Reads joyDir at each tick, so a direction change mid-interval is picked up
-  // without having to rebuild the timer.
-  function startRepeat() {
-    clearInterval(repeatTimer);
-    repeating = true;
-    repeatTimer = setInterval(() => {
-      if (joyDir && !inLobby) send({ type: 'input', action: 'move', dir: joyDir });
-    }, REPEAT_MS);
-  }
-
-  // Take a direction: one step now, then auto-repeat. The REPEAT_DELAY guard
-  // only applies to a fresh engagement (so a quick flick is a single tile step);
-  // once already repeating, a direction change re-phases the timer instead of
-  // re-arming the delay, so sliding between quadrants doesn't stutter.
-  function engage(dir) {
-    const wasRepeating = repeating;
-    joyDir = dir;
-    joystickStick.dataset.dir = dir;
-    drawKnob(dir);
-    if (!inLobby) send({ type: 'input', action: 'move', dir });
-    if (wasRepeating) {
-      startRepeat();
-    } else {
-      clearTimeout(delayTimer);
-      delayTimer = setTimeout(startRepeat, REPEAT_DELAY);
-    }
-  }
-
-  // Thumb came back inside the dead zone: stop moving, but keep the joystick on
-  // screen so it can be pushed straight back out in any direction.
-  function release() {
-    stopTimers();
-    joyDir = null;
-    joystickStick.dataset.dir = '';
-    drawKnob(null);
+  function snap4(dx, dy, current) {
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    const horizontal = dx > 0 ? 'right' : 'left';
+    const vertical   = dy > 0 ? 'down' : 'up';
+    if (current === 'left' || current === 'right') return ay > ax * AXIS_BIAS ? vertical : horizontal;
+    if (current === 'up'   || current === 'down')  return ax > ay * AXIS_BIAS ? horizontal : vertical;
+    return ax >= ay ? horizontal : vertical;
   }
 
   // ── Rendering ─────────────────────────────────────────────────────────────
@@ -1257,40 +1661,69 @@ applyControlType();
     joystickKnob.style.setProperty('--ky', y + 'px');
   }
 
+  function placeStick() {
+    joystickStick.style.setProperty('--ox', (originX - zoneLeft).toFixed(1) + 'px');
+    joystickStick.style.setProperty('--oy', (originY - zoneTop).toFixed(1) + 'px');
+  }
+
+  function setDir(dir) {
+    if (dir === joyDir) return;
+    joyDir = dir;
+    joystickStick.dataset.dir = dir || '';
+    drawKnob(dir);
+    setTouchDir(dir);
+  }
+
   function spawn(clientX, clientY) {
     // #joystick-zone is the containing block for the stick, so place the stick
     // relative to it. Measured per gesture — the zone moves on rotate/resize.
     const rect = joystickZone.getBoundingClientRect();
-    originX = clientX;
-    originY = clientY;
-    joystickStick.style.setProperty('--ox', (clientX - rect.left).toFixed(1) + 'px');
-    joystickStick.style.setProperty('--oy', (clientY - rect.top).toFixed(1) + 'px');
+    zoneLeft = rect.left;
+    zoneTop  = rect.top;
+    originX  = clientX;
+    originY  = clientY;
+    joyDir   = null;
+    placeStick();
     joystickStick.dataset.dir = '';
     drawKnob(null);
     joystickRoot.classList.add('joy-live');
   }
 
-  function despawn() {
-    stopTimers();
-    joyDir    = null;
+  // silent: the shared input state is already being cleared by whoever asked.
+  function despawn(silent) {
+    const hadDir = joyDir !== null;
     pointerId = null;
+    joyDir    = null;
     joystickStick.dataset.dir = '';
     drawKnob(null);
     joystickRoot.classList.remove('joy-live');
+    if (hadDir && silent !== true) setTouchDir(null);
   }
 
   // ── Core input processing ─────────────────────────────────────────────────
 
   function processMove(clientX, clientY) {
-    const dx = clientX - originX;
-    const dy = clientY - originY;
+    let dx = clientX - originX;
+    let dy = clientY - originY;
+    const dist = Math.hypot(dx, dy);
 
-    if (dx * dx + dy * dy < DEAD_ZONE * DEAD_ZONE) {
-      if (joyDir) release();
+    // Drag the neutral point along so the thumb is never more than
+    // FOLLOW_RADIUS from it. The angle is unchanged, only the distance.
+    if (dist > FOLLOW_RADIUS) {
+      const pull = (dist - FOLLOW_RADIUS) / dist;
+      originX += dx * pull;
+      originY += dy * pull;
+      dx = clientX - originX;
+      dy = clientY - originY;
+      placeStick();
+    }
+
+    const limit = joyDir ? RELEASE_RADIUS : ENGAGE_RADIUS;
+    if (Math.min(dist, FOLLOW_RADIUS) < limit) {
+      setDir(null);
       return;
     }
-    const next = snap4(dx, dy);
-    if (next !== joyDir) engage(next);
+    setDir(snap4(dx, dy, joyDir));
   }
 
   // ── Touch handlers ────────────────────────────────────────────────────────
@@ -1306,25 +1739,26 @@ applyControlType();
 
   joystickZone.addEventListener('touchstart', (e) => {
     if (inLobby || controlType !== 'joystick') return;
+    e.preventDefault();
     if (pointerId !== null) return; // one joystick at a time — ignore extra fingers
     const t = e.changedTouches[0];
     if (!t) return;
-    e.preventDefault();
     pointerId = t.identifier;
     spawn(t.clientX, t.clientY);
   }, { passive: false });
 
   joystickZone.addEventListener('touchmove', (e) => {
     if (pointerId === null) return;
-    const t = ownTouch(e.changedTouches);
-    if (!t) return;
     e.preventDefault();
-    processMove(t.clientX, t.clientY);
+    const t = ownTouch(e.changedTouches);
+    if (t) processMove(t.clientX, t.clientY);
   }, { passive: false });
 
   const onTouchEnd = (e) => {
     if (pointerId === null) return;
-    if (!ownTouch(e.changedTouches)) return;
+    // Our finger has gone if it's in the changed list, or (belt and braces) is
+    // simply no longer among the touches on screen.
+    if (!ownTouch(e.changedTouches) && ownTouch(e.touches)) return;
     e.preventDefault();
     despawn();
   };
@@ -1350,8 +1784,8 @@ applyControlType();
     if (pointerId === 'mouse') despawn();
   });
 
-  // Hard-stop any in-flight movement when the player returns to the lobby.
-  window.addEventListener('bomberman:returnToLobby', despawn);
+  // Hard-stop when input is released from outside (round over, focus lost…).
+  window.addEventListener('bomberman:releaseInput', () => despawn(true));
 }());
 
 // --- D-Pad input (alternate mobile control, selected from the lobby) ---
@@ -1361,10 +1795,8 @@ applyControlType();
 (function () {
   const dpad = document.getElementById('dpad');
   if (!dpad) return;
-  const REPEAT_MS = 150;
 
   const activeTouches = new Map(); // touchId → direction
-  let repeatTimer = null;
 
   function currentDir() {
     // Most recently engaged direction wins (Map iterates in insertion order).
@@ -1373,17 +1805,9 @@ applyControlType();
     return dir;
   }
 
-  function ensureRepeat() {
-    if (repeatTimer) return;
-    repeatTimer = setInterval(() => {
-      const dir = currentDir();
-      if (!dir) { stopRepeat(); return; }
-      if (!inLobby) send({ type: 'input', action: 'move', dir });
-    }, REPEAT_MS);
-  }
-
-  function stopRepeat() {
-    if (repeatTimer) { clearInterval(repeatTimer); repeatTimer = null; }
+  function isHeld(dir) {
+    for (const [, d] of activeTouches) if (d === dir) return true;
+    return false;
   }
 
   function highlight(dir, on) {
@@ -1394,27 +1818,20 @@ applyControlType();
   function startDir(id, dir) {
     const prior = activeTouches.get(id);
     if (prior === dir) return;
-    if (prior) {
-      // Direction changed for this touch — drop highlight if no other touch holds it.
-      activeTouches.delete(id);
-      let stillHeld = false;
-      for (const [, d] of activeTouches) if (d === prior) { stillHeld = true; break; }
-      if (!stillHeld) highlight(prior, false);
-    }
+    // Re-insert so this touch becomes the most recent one.
+    activeTouches.delete(id);
+    if (prior && !isHeld(prior)) highlight(prior, false);
     activeTouches.set(id, dir);
     highlight(dir, true);
-    if (!inLobby) send({ type: 'input', action: 'move', dir });
-    ensureRepeat();
+    setTouchDir(currentDir());
   }
 
-  function endTouch(id) {
+  function endTouch(id, silent) {
     const dir = activeTouches.get(id);
     if (!dir) return;
     activeTouches.delete(id);
-    let stillHeld = false;
-    for (const [, d] of activeTouches) if (d === dir) { stillHeld = true; break; }
-    if (!stillHeld) highlight(dir, false);
-    if (activeTouches.size === 0) stopRepeat();
+    if (!isHeld(dir)) highlight(dir, false);
+    if (!silent) setTouchDir(currentDir());
   }
 
   function dirAt(x, y) {
@@ -1426,6 +1843,7 @@ applyControlType();
   dpad.addEventListener('touchstart', (e) => {
     if (controlType !== 'dpad') return;
     e.preventDefault();
+    if (inLobby) return;
     for (const t of e.changedTouches) {
       const dir = dirAt(t.clientX, t.clientY);
       if (dir) startDir(t.identifier, dir);
@@ -1454,7 +1872,7 @@ applyControlType();
   // Mouse support for desktop testers who flip the setting manually.
   let mouseHeld = false;
   dpad.addEventListener('mousedown', (e) => {
-    if (controlType !== 'dpad') return;
+    if (controlType !== 'dpad' || inLobby) return;
     const btn = e.target.closest && e.target.closest('.dpad-btn');
     if (!btn) return;
     e.preventDefault();
@@ -1467,67 +1885,90 @@ applyControlType();
     endTouch('mouse');
   });
 
-  // Hard-stop any in-flight movement when the player returns to the lobby
-  // (mirrors the defensive keyboard cleanup in the 'lobby' handler).
-  window.addEventListener('bomberman:returnToLobby', () => {
-    for (const id of Array.from(activeTouches.keys())) endTouch(id);
+  // Hard-stop when input is released from outside (round over, focus lost…).
+  window.addEventListener('bomberman:releaseInput', () => {
+    mouseHeld = false;
+    for (const id of Array.from(activeTouches.keys())) endTouch(id, true);
   });
 }());
 
 // Bomb button: touchstart for instant response; touchend as fallback if touchstart was swallowed
 let _bombTouchStartFired = false;
+let _bombLastTouchAt = 0;
 const bombBtnEl = document.getElementById('bombBtn');
 bombBtnEl.addEventListener('touchstart', (e) => {
   e.preventDefault();
   e.stopPropagation();
   _bombTouchStartFired = true;
-  send({ type: 'input', action: 'bomb' });
+  _bombLastTouchAt = Date.now();
+  dropBomb();
 }, { passive: false });
 bombBtnEl.addEventListener('touchend', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  _bombLastTouchAt = Date.now();
   if (!_bombTouchStartFired) {
     // touchstart was swallowed by something — fire now instead
-    send({ type: 'input', action: 'bomb' });
+    dropBomb();
   }
   _bombTouchStartFired = false;
 }, { passive: false });
-// Also handle click for desktop testing
+bombBtnEl.addEventListener('touchcancel', () => { _bombTouchStartFired = false; });
+// Mouse (desktop, or a touch laptop's trackpad). A click that merely follows a
+// touch we already handled is ignored.
 bombBtnEl.addEventListener('click', () => {
-  if (!('ontouchstart' in window)) send({ type: 'input', action: 'bomb' });
+  if (Date.now() - _bombLastTouchAt > 700) dropBomb();
 });
 
 // --- Lobby Controls ---
-joinBtn.addEventListener('click', () => {
-  if (joinBtn.disabled) return;
+function startJoining() {
+  wantJoined = true;
+  markSession(true);
   joinBtn.disabled = true;
-  joinBtn.textContent = 'Joining...';
+  joinBtn.textContent = 'Joining…';
+  joinNotice.style.display = 'none';
+  clearTimeout(joinTimeout);
+  // Still not in after a while: hand the button back so it can be pressed
+  // again. (The connection keeps retrying in the background either way.)
+  joinTimeout = setTimeout(() => {
+    if (myId || !wantJoined) return;
+    joinBtn.disabled = false;
+    joinBtn.textContent = 'Join Game';
+    joinNotice.textContent = "Can't reach the game right now — still trying…";
+    joinNotice.style.display = 'block';
+  }, 6000);
+  if (ws && ws.readyState === 1) sendJoin();
+  else connect();
+}
 
-  const name = nameInput.value.trim() || 'Player';
-  connect();
-  // Wait for connection, then join
-  const waitConnect = setInterval(() => {
-    if (ws && ws.readyState === 1) {
-      clearInterval(waitConnect);
-      send({ type: 'join', name, deviceId: getDeviceId(), sprite: selectedSprite });
-    }
-  }, 100);
-
-  // Restore button if no response in 5s
-  setTimeout(() => {
-    clearInterval(waitConnect);
-    if (!myId) {
-      joinBtn.disabled = false;
-      joinBtn.textContent = 'Join Game';
-    }
-  }, 5000);
+joinBtn.addEventListener('click', () => {
+  if (joinBtn.disabled || !selectedSprite) return;
+  saveIdentity({
+    name: nameInput.value.trim() || spriteLabel(selectedSprite) || 'Player',
+    sprite: selectedSprite
+  });
+  startJoining();
 });
 
+// Lobby updates don't touch the picker while it's open (that would change the
+// choice under the player's finger); once it closes, show what the server has.
+let serverSelectedMap = 0;
 mapSelect.addEventListener('change', () => {
-  send({ type: 'selectMap', index: parseInt(mapSelect.value) });
+  send({ type: 'selectMap', index: parseInt(mapSelect.value, 10) });
+  mapSelect.blur();
+});
+mapSelect.addEventListener('blur', () => {
+  setTimeout(() => { mapSelect.value = serverSelectedMap; }, 300);
 });
 
+// While the slider is being dragged, lobby updates from the server (including
+// echoes of our own changes) must not yank it back.
+let draggingDropRate = false;
+let dropRateSettle = null;
 dropRate.addEventListener('input', () => {
+  draggingDropRate = true;
+  clearTimeout(dropRateSettle);
+  dropRateSettle = setTimeout(() => { draggingDropRate = false; }, 600);
   dropRateVal.textContent = dropRate.value + '%';
   send({ type: 'setDropRate', rate: dropRate.value });
 });
@@ -1536,25 +1977,27 @@ startBtn.addEventListener('click', () => {
   send({ type: 'ready' });
 });
 
-// Leave Lobby — disconnects and returns to the join screen. We intentionally
-// leave the saved identity in localStorage so the player's character stays
-// preselected on the next page load; auto-rejoin is separately gated by
-// hasJoinedThisSession, which is reset on reload, so there's no risk of
-// auto-rejoining after an intentional exit.
-document.getElementById('leaveLobbyBtn').addEventListener('click', () => {
-  window.location.reload();
-});
+// Leave Lobby — tells the server, then returns to the join screen. The saved
+// character stays preselected for next time.
+document.getElementById('leaveLobbyBtn').addEventListener('click', leaveGame);
 
 // --- Chat ---
 const chatHistory = [];
+const GAME_CHAT_VISIBLE_MS = 12000; // in-game, a message clears off the board after this long
+let gameChatExpiry = null;
 
 function chatMsgHtml(msg) {
+  if (msg.system) {
+    return `<div class="chat-msg chat-system"><span class="chat-msg-text">${escapeHtml(msg.text)}</span></div>`;
+  }
   const avatar = msg.sprite
-    ? `<img class="chat-msg-avatar" src="8%20bit%20originals/${encodeURIComponent(msg.sprite)}" alt="">`
-    : `<div class="chat-msg-avatar-dot" style="background:${msg.color || '#888'}"></div>`;
+    ? `<img class="chat-msg-avatar" src="${spriteUrl(msg.sprite)}" alt="">`
+    : `<div class="chat-msg-avatar-dot" style="background:${escapeHtml(msg.color || '#888')}"></div>`;
+  // Black (player 2's colour) is unreadable on the dark chat background
+  const nameColor = /^#2222/.test(msg.color || '') ? '#bbb' : (msg.color || '#aaa');
   return `<div class="chat-msg">
     ${avatar}
-    <span class="chat-msg-name" style="color:${msg.color || '#aaa'}">${escapeHtml(msg.name)}:</span>
+    <span class="chat-msg-name" style="color:${escapeHtml(nameColor)}">${escapeHtml(msg.name)}:</span>
     <span class="chat-msg-text">${escapeHtml(msg.text)}</span>
   </div>`;
 }
@@ -1562,8 +2005,11 @@ function chatMsgHtml(msg) {
 function renderLobbyChat() {
   const container = document.getElementById('lobby-chat-messages');
   if (!container) return;
+  const html = chatHistory.map(chatMsgHtml).join('');
+  if (container.__html === html) return;
   const wasAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 40;
-  container.innerHTML = chatHistory.map(chatMsgHtml).join('');
+  container.innerHTML = html;
+  container.__html = html;
   if (wasAtBottom || container.scrollHeight === container.clientHeight) {
     container.scrollTop = container.scrollHeight;
   }
@@ -1572,8 +2018,14 @@ function renderLobbyChat() {
 function renderGameChat() {
   const container = document.getElementById('game-chat-messages');
   if (!container) return;
-  const recent = chatHistory.slice(-5);
-  container.innerHTML = recent.map(chatMsgHtml).join('');
+  clearTimeout(gameChatExpiry);
+  const now = Date.now();
+  const recent = chatHistory.filter(m => now - (m.at || 0) < GAME_CHAT_VISIBLE_MS).slice(-5);
+  setHtml(container, recent.map(chatMsgHtml).join(''));
+  if (recent.length > 0 && !inLobby) {
+    const oldest = Math.min(...recent.map(m => m.at || 0));
+    gameChatExpiry = setTimeout(renderGameChat, Math.max(250, oldest + GAME_CHAT_VISIBLE_MS - now + 50));
+  }
 }
 
 function sendChat(text) {
@@ -1608,13 +2060,19 @@ function toggleGameChatInput(forceOpen) {
   const showing = gameChatInputRow.style.display !== 'none';
   const open = forceOpen !== undefined ? forceOpen : !showing;
   gameChatInputRow.style.display = open ? 'flex' : 'none';
-  if (open) gameChatInput.focus();
+  if (open) {
+    releaseAllInput(); // typing must not leave the character running
+    gameChatInput.focus();
+  } else {
+    gameChatInput.blur();
+  }
 }
 
 function submitGameChat() {
-  if (!gameChatInput.value.trim()) return;
-  sendChat(gameChatInput.value);
-  gameChatInput.value = '';
+  if (gameChatInput.value.trim()) {
+    sendChat(gameChatInput.value);
+    gameChatInput.value = '';
+  }
   toggleGameChatInput(false);
 }
 
@@ -1626,6 +2084,40 @@ gameChatInput.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { toggleGameChatInput(false); }
   e.stopPropagation();
 });
+
+// --- Keep the page still ---
+// This is a fixed, full-screen game: nothing should ever pan, bounce or zoom
+// the page itself. style.css does most of it (touch-action, fixed body); these
+// cover what CSS can't on iOS, which ignores user-scalable=no.
+['gesturestart', 'gesturechange', 'gestureend'].forEach(type => {
+  document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+});
+document.addEventListener('touchmove', (e) => {
+  if (e.touches.length > 1) e.preventDefault(); // two fingers = pinch
+}, { passive: false });
+
+// The on-screen keyboard can leave the page scrolled after it closes.
+function pinPage() {
+  if (isTyping()) return;
+  if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+  if (document.documentElement.scrollTop || document.documentElement.scrollLeft) {
+    document.documentElement.scrollTop = 0;
+    document.documentElement.scrollLeft = 0;
+  }
+  if (document.body.scrollTop || document.body.scrollLeft) {
+    document.body.scrollTop = 0;
+    document.body.scrollLeft = 0;
+  }
+}
+window.addEventListener('scroll', pinPage, { passive: true });
+document.addEventListener('focusout', () => setTimeout(pinPage, 100));
+
+// --- Start ---
+// If this tab was in the game before a refresh, go straight back in.
+if (hadSession() && loadIdentity() && loadIdentity().sprite) {
+  startJoining();
+  joinBtn.textContent = 'Rejoining…';
+}
 
 // Start render loop
 render();

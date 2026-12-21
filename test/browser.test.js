@@ -1,0 +1,582 @@
+// test/browser.test.js — drives the real client in a headless browser.
+//
+// Needs Playwright (`npm i -D playwright && npx playwright install chromium`).
+// Without it these tests are skipped and the rest of the suite still runs.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, Client, sleep } = require('./helpers');
+
+let chromium, devices;
+try {
+  ({ chromium, devices } = require('playwright'));
+} catch (e) { /* not installed — tests below skip */ }
+
+const SKIP = chromium ? false : 'playwright is not installed';
+let browser;
+test.before(async () => { if (chromium) browser = await chromium.launch(); });
+test.after(async () => { if (browser) await browser.close(); });
+
+const PHONE = () => devices['iPhone 13'];
+
+// Runs fn with a fresh server; every page opened through `open` is checked for
+// uncaught errors at the end.
+function scenario(fn, env) {
+  return async () => {
+    const server = await startServer(env);
+    const contexts = [];
+    const errors = [];
+    const open = async (device, { context } = {}) => {
+      const ctx = context || await browser.newContext(device || PHONE());
+      if (!context) contexts.push(ctx);
+      const page = await ctx.newPage();
+      page.on('pageerror', e => errors.push(e.message));
+      // Record everything the page sends, so tests can assert on input traffic.
+      await page.addInitScript(() => {
+        window.__sent = [];
+        const send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (data) {
+          try { window.__sent.push(JSON.parse(data)); } catch (e) {}
+          return send.call(this, data);
+        };
+      });
+      await page.goto(server.http + '/');
+      await page.waitForSelector('.sprite-card');
+      return page;
+    };
+    try {
+      await fn({ server, open });
+      assert.deepEqual(errors, [], 'uncaught errors in the page');
+      assert.ok(server.alive(), 'server died:\n' + server.log());
+    } finally {
+      for (const c of contexts) await c.close().catch(() => {});
+      await server.stop();
+    }
+  };
+}
+
+async function joinAs(page, sprite) {
+  await page.click(`.sprite-card[data-sprite="${sprite}.png"]`);
+  await page.click('#joinBtn');
+  await page.waitForFunction(() => !!myId);
+}
+
+// Page + one scripted opponent, both in a live round.
+async function inRound(open, server, device) {
+  const page = await open(device);
+  await joinAs(page, 'Joel');
+  const bot = new Client(server, 'Dan', { sprite: 'Dan.png' });
+  await bot.enter();
+  await page.waitForFunction(() => !startBtn.disabled);
+  await page.click('#startBtn');
+  bot.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid);
+  return { page, bot };
+}
+
+const view = page => page.evaluate(() => ({
+  inLobby, myId, isSpectating, wantJoined,
+  join: getComputedStyle(joinSection).display !== 'none' && getComputedStyle(lobbyDiv).display !== 'none',
+  lobbyRoom: getComputedStyle(lobbyInfo).display !== 'none' && getComputedStyle(lobbyDiv).display !== 'none',
+  game: getComputedStyle(gameDiv).display !== 'none',
+  notice: joinNotice.style.display !== 'none' ? joinNotice.textContent : '',
+  banner: connBanner.style.display !== 'none'
+}));
+
+// Anything that would let the page itself move.
+const pageMovement = page => page.evaluate(() => {
+  const de = document.documentElement, b = document.body;
+  window.scrollTo(300, 300); de.scrollTop = 300; de.scrollLeft = 300; b.scrollTop = 300; b.scrollLeft = 300;
+  const moved = [window.scrollX, window.scrollY, de.scrollTop, de.scrollLeft, b.scrollTop, b.scrollLeft];
+  window.scrollTo(0, 0);
+  const sideways = [...document.querySelectorAll('body *')].filter(el => {
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.overflowX !== 'visible' && cs.overflowX !== 'hidden' &&
+      el.scrollWidth > el.clientWidth + 1;
+  }).map(el => el.id || el.className);
+  const spill = [...document.querySelectorAll('#lobby *, #game-main *, #game-ctrl-bomb *')].filter(el => {
+    if (el.closest('#joystick-zone')) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && (r.right > innerWidth + 1 || r.left < -1);
+  }).map(el => el.id || el.className);
+  return {
+    moved, sideways, spill,
+    doc: [de.scrollWidth - innerWidth, de.scrollHeight - innerHeight],
+    touchAction: [getComputedStyle(b).touchAction, getComputedStyle(gameDiv).touchAction]
+  };
+});
+
+function assertStill(m, label) {
+  assert.deepEqual(m.moved, [0, 0, 0, 0, 0, 0], `${label}: the page can be scrolled`);
+  assert.ok(m.doc[0] <= 0 && m.doc[1] <= 0, `${label}: document is larger than the screen (${m.doc})`);
+  assert.deepEqual(m.sideways, [], `${label}: something scrolls sideways`);
+  assert.deepEqual(m.spill, [], `${label}: content spills off the side of the screen`);
+}
+
+// ───────────────────────────────────────────────────────────────── scrolling
+
+for (const [label, device] of [
+  ['phone portrait', () => devices['iPhone 13']],
+  ['phone landscape', () => devices['iPhone 13 landscape']],
+  ['small phone', () => devices['iPhone SE']],
+  ['android portrait', () => devices['Pixel 5']]
+]) {
+  test(`${label}: no screen can scroll or spill sideways`, { skip: SKIP }, scenario(async ({ server, open }) => {
+    const page = await open(device());
+    assertStill(await pageMovement(page), 'join screen');
+
+    await joinAs(page, 'Joel');
+    const bots = [];
+    for (const n of ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie']) {
+      const c = new Client(server, n, { sprite: n + '.png' }); await c.enter(); bots.push(c);
+    }
+    const queued = new Client(server, 'Tillie'); await queued.enter();
+    bots[0].send({ type: 'chat', text: 'a long message ' + 'w'.repeat(150) });
+    await page.waitForFunction(() => document.querySelectorAll('#playerList .player-tag').length === 8);
+    await sleep(150);
+    const lobby = await pageMovement(page);
+    assertStill(lobby, 'full lobby');
+    assert.ok(!/pinch-zoom|auto|manipulation/.test(lobby.touchAction[0]), 'page can be pinch-zoomed: ' + lobby.touchAction[0]);
+
+    // The lobby itself must still scroll vertically to reach the buttons.
+    const reach = await page.evaluate(() => {
+      lobbyDiv.scrollTop = 99999;
+      const r = document.getElementById('leaveLobbyBtn').getBoundingClientRect();
+      return r.bottom <= innerHeight + 1 && r.top >= 0;
+    });
+    assert.ok(reach, 'bottom of the lobby is unreachable');
+
+    await page.evaluate(() => { lobbyDiv.scrollTop = 0; });
+    await page.click('#startBtn');
+    for (const b of bots) b.send({ type: 'ready' });
+    await page.waitForFunction(() => !inLobby && gameState && gameState.grid && scoreboard.children.length === 8);
+    await sleep(250);
+    const game = await pageMovement(page);
+    assertStill(game, '8-player game');
+    assert.equal(game.touchAction[1], 'none');
+
+    // The whole board is on screen: inside its panel and below the header.
+    const fit = await page.evaluate(() => {
+      const c = canvas.getBoundingClientRect(), m = gameMain.getBoundingClientRect(), h = gameHeader.getBoundingClientRect();
+      const bomb = bombBtn.getBoundingClientRect();
+      return {
+        inside: c.left >= m.left - 1 && c.right <= m.right + 1 && c.bottom <= m.bottom + 1 && c.top >= h.bottom - 1,
+        onScreen: c.bottom <= innerHeight + 1 && c.right <= innerWidth + 1,
+        size: [c.width, c.height],
+        bombOnScreen: bomb.width > 0 && bomb.bottom <= innerHeight + 1 && bomb.right <= innerWidth + 1,
+        bombClearOfBoard: bomb.left >= c.right - 1 || bomb.top >= c.bottom - 1
+      };
+    });
+    assert.ok(fit.inside && fit.onScreen, 'board is clipped: ' + JSON.stringify(fit));
+    assert.ok(fit.size[0] > 150 && fit.size[1] > 120, 'board is too small to play: ' + fit.size);
+    assert.ok(fit.bombOnScreen && fit.bombClearOfBoard, 'bomb button misplaced: ' + JSON.stringify(fit));
+  }));
+}
+
+test('desktop: the board fits the window and nothing scrolls', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
+  assertStill(await pageMovement(page), 'desktop game');
+  const fit = await page.evaluate(() => {
+    const c = canvas.getBoundingClientRect();
+    return c.bottom <= innerHeight + 1 && c.right <= innerWidth + 1 && c.height > 400;
+  });
+  assert.ok(fit);
+}));
+
+// ─────────────────────────────────────────────── refresh / reconnect / "limbo"
+
+test('refreshing in the lobby puts you straight back in your seat', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await joinAs(page, 'Joel');
+  const id = (await view(page)).myId;
+  const bot = new Client(server, 'Dan'); await bot.enter();
+
+  await page.reload();
+  await page.waitForFunction(() => !!myId && getComputedStyle(lobbyInfo).display !== 'none');
+  const v = await view(page);
+  assert.equal(v.myId, id);
+  assert.equal(v.notice, '');
+  assert.ok(v.lobbyRoom && !v.join);
+  await sleep(200);
+  const tags = await page.$$eval('#playerList .player-name', els => els.map(e => e.textContent));
+  assert.deepEqual(tags.sort(), ['Dan', 'Joel'], 'exactly one of each — no ghost, no duplicate');
+}));
+
+test('refreshing mid-round returns you to the same character, still alive', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  const before = await page.evaluate(() => ({ id: myId, me: gameState.players.find(p => p.id === myId) }));
+
+  await page.reload();
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid && !!myId);
+  const after = await page.evaluate(() => ({ id: myId, me: gameState.players.find(p => p.id === myId), spectating: isSpectating }));
+  assert.equal(after.id, before.id);
+  assert.equal(after.spectating, false);
+  assert.ok(after.me && after.me.alive);
+  assert.deepEqual([after.me.x, after.me.y], [before.me.x, before.me.y]);
+  assert.equal((await view(page)).banner, false);
+
+  // And the controls work: walk one tile.
+  await page.keyboard.down('ArrowRight');
+  await bot.untilState(s => s.players.find(p => p.id === before.id).x === 2, 1500, 'moved after refresh');
+  await page.keyboard.up('ArrowRight');
+}, { RECONNECT_GRACE_MS: '8000' }));
+
+test('a dropped connection reconnects by itself and resumes the round', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  const id = (await view(page)).myId;
+
+  await page.evaluate(() => ws.close()); // the network goes away
+  await page.waitForFunction(() => connBanner.style.display !== 'none', null, { timeout: 3000 });
+  await page.waitForFunction(() => connBanner.style.display === 'none' && ws && ws.readyState === 1 && gameState && gameState.grid,
+    null, { timeout: 6000 });
+  const v = await view(page);
+  assert.equal(v.myId, id);
+  assert.ok(v.game && !v.inLobby);
+  const s = await bot.untilState(st => st.players.find(p => p.id === id).connected === true, 2000, 'shown connected again');
+  assert.ok(s.players.find(p => p.id === id).alive);
+}, { RECONNECT_GRACE_MS: '8000' }));
+
+test('playing through a round and into the next one never strands the client', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  bot.send({ type: 'input', action: 'bomb' }); // Dan blows himself up → Joel wins
+  await page.waitForFunction(() => getComputedStyle(roundEndDiv).display !== 'none', null, { timeout: 6000 });
+  assert.match(await page.textContent('#roundEndText'), /Joel WINS/);
+  await page.waitForFunction(() => inLobby && getComputedStyle(lobbyInfo).display !== 'none' && !startBtn.disabled,
+    null, { timeout: 4000 });
+  assert.equal(await page.evaluate(() => getComputedStyle(roundEndDiv).display), 'none');
+  assert.match(await page.textContent('#playerList'), /1W/);
+
+  // Round two.
+  await page.click('#startBtn');
+  bot.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid && gameState.players.every(p => p.alive));
+  const v = await view(page);
+  assert.ok(v.game && !v.lobbyRoom);
+}));
+
+test('opening the game in a second tab moves you there; the first tab stops instead of fighting', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const context = await browser.newContext(PHONE());
+  try {
+    const first = await open(null, { context });
+    await joinAs(first, 'Joel');
+    const id = (await view(first)).myId;
+    const second = await open(null, { context });
+    await joinAs(second, 'Joel');
+    assert.equal((await view(second)).myId, id);
+    await first.waitForFunction(() => joinNotice.style.display !== 'none');
+    const v1 = await view(first);
+    assert.ok(v1.join && !v1.wantJoined);
+    assert.match(v1.notice, /another tab/i);
+    await sleep(1500); // long enough for a reconnect war to show itself
+    assert.ok((await view(second)).lobbyRoom, 'second tab kept the seat');
+    assert.equal((await view(second)).notice, '');
+  } finally {
+    await context.close();
+  }
+}));
+
+// ─────────────────────────────────────────────────────────────────────── boot
+
+test('booting from the lobby: confirm dialog, the player goes, and they see why', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const joel = await open();
+  await joinAs(joel, 'Joel');
+  const dan = await open();
+  await joinAs(dan, 'Dan');
+  await joel.waitForSelector('.boot-btn[data-name="Dan"]');
+  assert.equal(await joel.$('.boot-btn[data-name="Joel"]'), null, 'no boot button on yourself');
+
+  await joel.click('.boot-btn[data-name="Dan"]');
+  assert.match(await joel.textContent('#bootModalText'), /Boot Dan/);
+  await joel.click('#bootCancel');
+  await sleep(150);
+  assert.equal((await view(dan)).lobbyRoom, true, 'cancel does nothing');
+
+  await joel.click('.boot-btn[data-name="Dan"]');
+  await joel.click('#bootConfirm');
+  await dan.waitForFunction(() => joinNotice.style.display !== 'none');
+  const v = await view(dan);
+  assert.ok(v.join && !v.lobbyRoom);
+  assert.match(v.notice, /Joel booted you/);
+  await joel.waitForFunction(() => document.querySelectorAll('#playerList .player-tag').length === 1);
+  assert.match(await joel.textContent('#lobby-chat-messages'), /Joel booted Dan/);
+
+  // Stays out until they choose to come back…
+  await sleep(1200);
+  assert.equal((await view(dan)).join, true);
+  // …and survives a refresh without sneaking back in.
+  await dan.reload();
+  await dan.waitForSelector('.sprite-card');
+  await sleep(400);
+  assert.equal((await view(dan)).join, true);
+  // …but can rejoin.
+  await dan.click('#joinBtn');
+  await dan.waitForFunction(() => !!myId && getComputedStyle(lobbyInfo).display !== 'none');
+}));
+
+test('booting mid-round from the quit menu', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await joinAs(page, 'Joel');
+  const dan = new Client(server, 'Dan'); await dan.enter();
+  const jer = new Client(server, 'Jer'); await jer.enter();
+  await page.waitForFunction(() => !startBtn.disabled);
+  await page.click('#startBtn');
+  dan.send({ type: 'ready' }); jer.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.players.length === 3);
+
+  await page.tap('#quitBtn');
+  await page.waitForSelector('#quitBootList .boot-row');
+  const rows = await page.$$eval('#quitBootList .player-name', els => els.map(e => e.textContent));
+  assert.deepEqual(rows.sort(), ['Dan', 'Jer']);
+  const booted = jer.next('booted');
+  await page.click('#quitBootList [data-name="Jer"]');
+  await page.tap('#bootConfirm');
+  await booted;
+  await page.waitForFunction(() => gameState.players.length === 2);
+  const v = await view(page);
+  assert.ok(v.game, 'the booter stays in the round');
+  assert.equal(await page.evaluate(() => getComputedStyle(quitModal).display), 'none');
+}));
+
+// ─────────────────────────────────────────────────────────────────── spectating
+
+test('a spectator watches the round live and is seated in the lobby afterwards', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const a = new Client(server, 'Ann'), b = new Client(server, 'Bob');
+  await a.enter(); await b.enter();
+  const started = a.next('gameStart');
+  a.send({ type: 'ready' }); b.send({ type: 'ready' });
+  await started;
+
+  const page = await open();
+  await joinAs(page, 'Joel');
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid);
+  let v = await view(page);
+  assert.ok(v.isSpectating && v.game);
+  assert.match(await page.textContent('#spectator-banner'), /#1 in queue/);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('game-ctrl-bomb')).display), 'none');
+
+  // A second spectator arriving must not knock the first one out of the game view.
+  const c = new Client(server, 'Cat'); await c.enter();
+  await sleep(300);
+  v = await view(page);
+  assert.ok(v.game && !v.inLobby, 'spectator was bounced to the lobby');
+
+  a.send({ type: 'input', action: 'bomb' });
+  await page.waitForFunction(() => inLobby && !isSpectating && !startBtn.disabled && getComputedStyle(startBtn).display !== 'none',
+    null, { timeout: 8000 });
+  const tags = await page.$$eval('#playerList .player-name', els => els.map(e => e.textContent));
+  assert.deepEqual(tags.sort(), ['Ann', 'Bob', 'Cat', 'Joel']);
+}));
+
+// ───────────────────────────────────────────────────────────────────── controls
+
+const dirsSent = page => page.evaluate(() =>
+  window.__sent.filter(m => m.type === 'input' && m.action === 'dir').map(m => m.alt ? `${m.dir}+${m.alt}` : String(m.dir)));
+const clearSent = page => page.evaluate(() => { window.__sent.length = 0; });
+
+test('keyboard: newest key wins, the other held key is the fallback, releases are sent once', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
+  await clearSent(page);
+  await page.keyboard.down('ArrowRight');
+  await page.keyboard.down('ArrowDown');
+  await sleep(350); // long enough for OS key-repeat to have spammed, if we let it
+  await page.keyboard.up('ArrowDown');
+  await page.keyboard.up('ArrowRight');
+  await sleep(50);
+  assert.deepEqual(await dirsSent(page), ['right', 'down+right', 'right', 'null']);
+
+  await clearSent(page);
+  await page.keyboard.press('Space');
+  await sleep(50);
+  assert.equal(await page.evaluate(() => window.__sent.filter(m => m.action === 'bomb').length), 1);
+}));
+
+test('keyboard: a key held when the window loses focus is released', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
+  await page.keyboard.down('ArrowRight');
+  await sleep(100);
+  await clearSent(page);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await sleep(50);
+  assert.deepEqual(await dirsSent(page), ['null']);
+  await sleep(700);
+  const me = bot.state.players.find(p => p.name === 'Joel');
+  assert.ok(!me.moving, 'still running after focus was lost');
+}));
+
+// Real (trusted) touch events through the DevTools protocol.
+async function touch(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, pts) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id: id || 1 }))
+  });
+  return {
+    start: (...pts) => send('touchStart', pts),
+    move: (...pts) => send('touchMove', pts),
+    end: () => send('touchEnd', []), // lifts every finger; to lift one, send move() without it
+    cancel: () => send('touchCancel', [])
+  };
+}
+
+const zoneCentre = page => page.evaluate(() => {
+  const r = document.getElementById('joystick-zone').getBoundingClientRect();
+  return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+});
+
+test('joystick: reports only changes, holds its direction near a diagonal, releases on lift', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+
+  await t.start([cx, cy]);
+  await t.move([cx + 6, cy]);                       // inside the dead zone
+  assert.deepEqual(await dirsSent(page), []);
+  await t.move([cx + 20, cy]);                      // engaged
+  assert.deepEqual(await dirsSent(page), ['right']);
+  for (let i = 0; i < 12; i++) await t.move([cx + 20 + (i % 3), cy + (i % 2)]); // thumb tremor
+  assert.deepEqual(await dirsSent(page), ['right'], 'no repeats while held');
+
+  // Just past the diagonal: stays right. Clearly past it: switches.
+  await t.move([cx + 20, cy + 22]);
+  assert.deepEqual(await dirsSent(page), ['right']);
+  await t.move([cx + 20, cy + 30]);
+  assert.deepEqual(await dirsSent(page), ['right', 'down']);
+  // …and the same margin applies coming back.
+  await t.move([cx + 26, cy + 24]);
+  assert.deepEqual(await dirsSent(page), ['right', 'down']);
+
+  assert.equal(await page.evaluate(() => document.getElementById('joystick').classList.contains('joy-live')), true);
+  await t.end();
+  await sleep(30);
+  assert.deepEqual(await dirsSent(page), ['right', 'down', 'null']);
+  assert.equal(await page.evaluate(() => document.getElementById('joystick').classList.contains('joy-live')), false);
+
+  // The server saw a hold then a release: Joel is not left running.
+  await sleep(600);
+  assert.ok(!bot.state.players.find(p => p.name === 'Joel').moving);
+}));
+
+test('joystick: the centre follows the thumb, so reversing is a short flick however far it wandered', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  const x0 = cx - 60;
+  await clearSent(page);
+  await t.start([x0, cy]);
+  for (let dx = 10; dx <= 150; dx += 10) await t.move([x0 + dx, cy]); // a long push right
+  assert.deepEqual(await dirsSent(page), ['right']);
+  // Coming back 60px is plenty to reverse (without follow it would need 150+).
+  for (let dx = 140; dx >= 90; dx -= 10) await t.move([x0 + dx, cy]);
+  const sent = await dirsSent(page);
+  assert.equal(sent[sent.length - 1], 'left', 'did not reverse: ' + sent.join(','));
+  await t.end();
+}));
+
+test('joystick + bomb at the same time: a second finger neither steals nor stops the stick', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  const bomb = await page.evaluate(() => { const r = bombBtn.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; });
+  await clearSent(page);
+  await t.start([cx, cy, 1]);
+  await t.move([cx + 25, cy, 1]);
+  await t.start([cx + 25, cy, 1], [bomb[0], bomb[1], 2]);   // thumb two taps BOMB
+  await t.move([cx + 25, cy, 1]);                            // …and lifts (it's no longer in the list); thumb one still down
+  await sleep(60);
+  assert.deepEqual(await dirsSent(page), ['right'], 'stick was disturbed by the bomb tap');
+  assert.equal(await page.evaluate(() => window.__sent.filter(m => m.action === 'bomb').length), 1);
+  await bot.untilState(s => s.bombs.length === 1, 1000, 'bomb on the board');
+  await t.end();
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['right', 'null']);
+}));
+
+test('joystick: a cancelled touch (call, notification, app switch) lets go', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+  await t.start([cx, cy]);
+  await t.move([cx, cy - 30]);
+  await t.cancel();
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['up', 'null']);
+}));
+
+test('d-pad: press, slide to another button, release', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await page.evaluate(() => localStorage.setItem('bomberman_control_type', 'dpad'));
+  await page.reload();
+  await page.waitForSelector('.sprite-card');
+  await joinAs(page, 'Joel');
+  const bot = new Client(server, 'Dan'); await bot.enter();
+  await page.waitForFunction(() => !startBtn.disabled);
+  await page.click('#startBtn'); bot.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid);
+  const centre = dir => page.evaluate(d => {
+    const r = document.querySelector(`.dpad-btn[data-dir="${d}"]`).getBoundingClientRect();
+    return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+  }, dir);
+  const t = await touch(page);
+  const right = await centre('right'), down = await centre('down');
+  await clearSent(page);
+  await t.start(right);
+  await sleep(250);
+  await t.move(down);
+  await sleep(50);
+  await t.end();
+  await sleep(40);
+  assert.deepEqual(await dirsSent(page), ['right', 'down', 'null']);
+}));
+
+// ──────────────────────────────────────────────────────────────────── rendering
+
+test('movement is drawn smoothly: no stutter, no jumping backwards', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server, { viewport: { width: 1100, height: 700 } });
+  await page.keyboard.down('ArrowDown'); // (1,1) → (1,3): two open tiles
+  const samples = await page.evaluate(() => new Promise(resolve => {
+    const out = [];
+    const t0 = performance.now();
+    function frame(t) {
+      const r = renderPos[myId];
+      if (r) out.push([t - t0, r.ry]);
+      if (t - t0 < 450) requestAnimationFrame(frame); else resolve(out);
+    }
+    requestAnimationFrame(frame);
+  }));
+  await page.keyboard.up('ArrowDown');
+  const moving = samples.filter(([, y]) => y > 1.02 && y < 2.9);
+  assert.ok(moving.length >= 10, 'not enough frames captured: ' + moving.length);
+  let frozen = 0;
+  for (let i = 1; i < moving.length; i++) {
+    const dy = moving[i][1] - moving[i - 1][1];
+    const dt = moving[i][0] - moving[i - 1][0];
+    assert.ok(dy > -0.02, `jumped backwards by ${dy.toFixed(3)} tiles`);
+    assert.ok(dy < 0.004 * dt + 0.12, `jumped forwards by ${dy.toFixed(3)} tiles in ${dt.toFixed(0)}ms`);
+    if (dy < 0.0005) frozen++;
+  }
+  // At 20 snapshots a second, un-smoothed drawing would freeze on ~2 of every 3 frames.
+  assert.ok(frozen <= moving.length * 0.2, `${frozen} of ${moving.length} frames did not move`);
+}));
+
+test('the scoreboard is not rebuilt on every state update', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  await page.waitForFunction(() => scoreboard.children.length === 2);
+  const same = await page.evaluate(() => new Promise(resolve => {
+    const first = scoreboard.firstElementChild;
+    setTimeout(() => resolve(scoreboard.firstElementChild === first), 500);
+  }));
+  assert.ok(same, 'scoreboard DOM was replaced while nothing changed');
+}));
+
+test('names and chat cannot inject markup', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await joinAs(page, 'Joel');
+  const evil = new Client(server, '"><img src=x');
+  await evil.enter();
+  evil.send({ type: 'chat', text: '<img src=x onerror="window.__pwned=1">' });
+  await page.waitForFunction(() => document.querySelectorAll('#playerList .player-tag').length === 2);
+  await sleep(200);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+  assert.equal(await page.$('#playerList img[src="x"], #lobby-chat-messages img[src="x"]'), null);
+  assert.equal(await page.getAttribute('.boot-btn', 'data-name'), '"><img src=x');
+}));

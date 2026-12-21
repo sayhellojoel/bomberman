@@ -1,33 +1,89 @@
 /* style.css — Bomberman styling */
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
-/* Prevent ALL scrolling/bounce — this is a fixed full-screen game */
+/* Prevent ALL scrolling/bounce — this is a fixed full-screen game.
+ *
+ * The page itself must never move. Three things make sure of that:
+ *
+ *   • Sizes come from the real visible area (height: 100% down from <html>, and
+ *     a position:fixed body), never 100vh/100vw. On phones 100vh is the height
+ *     *with the browser toolbars hidden*, i.e. taller than the screen, which is
+ *     exactly what made the page scrollable.
+ *   • touch-action allows panning only — no pinch-zoom, no double-tap-zoom.
+ *     (manipulation, which was here before, still permits pinch-zoom; once
+ *     zoomed in, the whole page could be dragged around in both directions.)
+ *   • The only things that scroll are the lobby and the chat log, internally.
+ */
 html {
   overflow: hidden;
   overscroll-behavior: none;
   height: 100%;
-}
-
-/* Allow lobby to scroll internally when content is taller than viewport */
-#lobby {
-  overflow-y: auto;
-  max-height: 100vh;
+  width: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
   background: #1a1a2e;
   color: #eee;
   font-family: 'Segoe UI', Arial, sans-serif;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   overflow: hidden;
   overscroll-behavior: none;
-  height: 100vh;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   user-select: none;
   -webkit-user-select: none;
-  touch-action: manipulation; /* allow taps, block pinch-zoom and double-tap-zoom */
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: pan-x pan-y; /* taps and (inner) scrolling only — no pinch-zoom, no double-tap-zoom */
+  /* Keep clear of the notch / home indicator when installed to the home screen */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+           env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+/* Text fields must stay selectable/typable inside the unselectable page (older
+   iOS refuses to focus them otherwise), and 16px stops iOS zooming in on focus. */
+input, textarea, select {
+  -webkit-user-select: text;
+  user-select: text;
+}
+@media (pointer: coarse) {
+  input[type="text"], select, textarea { font-size: 16px !important; }
+}
+
+/* The lobby scrolls internally when its content is taller than the screen */
+#lobby {
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-height: 100%;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+/* Connection status — floats above everything while the link is being retried */
+#conn-banner {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 300;
+  background: #b9770e;
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  padding: 6px 16px;
+  border-radius: 999px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 /* =====================
@@ -42,10 +98,23 @@ body {
 
 #lobby h1 {
   font-size: 3rem;
+  font-size: clamp(1.7rem, 11vw, 3rem); /* never wider than a small phone */
   color: #ff6b35;
   text-shadow: 3px 3px 0 #000;
   margin-bottom: 20px;
   letter-spacing: 4px;
+}
+
+/* Why you're back on the join screen (booted, replaced, can't connect) */
+#join-notice {
+  width: 100%;
+  background: rgba(255, 107, 53, 0.14);
+  border: 1px solid rgba(255, 107, 53, 0.55);
+  color: #ffd9c9;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 0.95rem;
+  line-height: 1.35;
 }
 
 #lobby h2 {
@@ -175,6 +244,40 @@ button:active { transform: scale(0.95); }
   padding: 8px 14px;
   border-radius: 8px;
   border: 2px solid #333;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.player-tag.player-me { border-color: rgba(255, 107, 53, 0.7); }
+
+.player-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Boot: the small ✕ on everyone else's tag */
+.boot-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: -4px -6px -4px 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+  border-radius: 50%;
+  background: transparent;
+  color: #888;
+  border: 1px solid #444;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.boot-btn:hover, .boot-btn:active {
+  background: #c0392b;
+  border-color: #c0392b;
+  color: #fff;
 }
 
 .player-color {
@@ -191,7 +294,6 @@ button:active { transform: scale(0.95); }
   gap: 10px;
   justify-content: center;
   flex-wrap: wrap;
-  touch-action: pan-x pan-y; /* allow scrolling inside the picker on mobile */
   margin: 4px 0 8px;
 }
 
@@ -436,12 +538,30 @@ button:active { transform: scale(0.95); }
 .chat-msg-text {
   color: #eee;
   min-width: 0;
+  text-align: left;
 }
 
 /* Lobby chat bubbles get a slightly lighter bg */
 #lobby-chat-messages .chat-msg {
   background: rgba(255, 255, 255, 0.04);
 }
+
+/* In-game the chat floats over the board, so keep each message to a few lines */
+#game-chat-messages .chat-msg { align-items: flex-start; }
+#game-chat-messages .chat-msg-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+/* Announcements from the game itself ("Ann booted Bob") */
+.chat-msg.chat-system {
+  font-style: italic;
+  color: #ffd27a;
+}
+.chat-msg.chat-system .chat-msg-text { color: inherit; }
 
 /* =====================
    GAME LAYOUT (CSS Grid)
@@ -450,11 +570,13 @@ button:active { transform: scale(0.95); }
 /* Desktop / no-touch: just the canvas, no side panels */
 #game {
   display: grid;
-  grid-template-columns: 1fr;
-  grid-template-rows: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   grid-template-areas: "main";
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
+  flex-shrink: 0;
+  touch-action: none; /* nothing in the game screen pans or zooms */
 }
 
 #game-main {
@@ -471,7 +593,7 @@ button:active { transform: scale(0.95); }
 /* You died overlay */
 #died-overlay {
   position: absolute;
-  top: 44px; left: 0; right: 0; bottom: 0;
+  top: var(--header-h, 44px); left: 0; right: 0; bottom: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -497,7 +619,7 @@ button:active { transform: scale(0.95); }
 /* Spectator banner — floats above canvas */
 #spectator-banner {
   position: absolute;
-  top: 44px; /* clear the game header */
+  top: var(--header-h, 44px); /* clear the game header (set by resizeCanvas) */
   left: 0; right: 0;
   background: rgba(0, 0, 0, 0.72);
   color: #ffd700;
@@ -571,6 +693,9 @@ button:active { transform: scale(0.95); }
   background: rgba(255,255,255,0.05);
   padding: 3px 7px;
   border-radius: 5px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .score-entry.score-me {
@@ -662,10 +787,10 @@ button:active { transform: scale(0.95); }
 .pu-fire   { background: #c0392b; color: #fff; }
 .pu-bomb   { background: #2c4daa; color: #fff; }
 .pu-speed  { background: #27823d; color: #fff; }
-.pu-remote { background: #6c3daa; color: #fff; }
 .pu-kick   { background: #a0a020; color: #fff; }
 .pu-shield { background: #00888a; color: #fff; }
 .pu-curse  { background: #5a1080; color: #ff44ff; }
+.pu-offline { background: #555; color: #ddd; font-weight: 600; }
 
 /* Game timer */
 #game-timer {
@@ -755,8 +880,8 @@ button:active { transform: scale(0.95); }
   position: fixed;
   left: 0;
   bottom: 0;
-  width: 64vw;
-  height: min(268px, 46vh);
+  width: 64%;
+  height: min(268px, 46%);
   z-index: 5;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
@@ -960,8 +1085,6 @@ button:active { transform: scale(0.95); }
 
   body {
     justify-content: flex-start;
-    overflow-y: auto;
-    overflow-x: hidden;
   }
 
   /* Lobby: full-width, stacked layout */
@@ -1018,12 +1141,35 @@ button:active { transform: scale(0.95); }
 
   #playerList {
     justify-content: flex-start;
+    gap: 8px;
   }
 
+  /* One player per row, name on the left, status and boot on the right */
   .player-tag {
     font-size: 0.9rem;
-    padding: 8px 10px;
+    padding: 6px 10px;
+    width: 100%;
   }
+  .player-tag .player-name { flex: 1; text-align: left; }
+  #waiting-queue .player-tag { margin-bottom: 8px; }
+
+  /* 5+ players: the clock and quit button take the top line and the scoreboard
+     gets the full width beneath, with slimmer entries, so the header stays a
+     couple of rows instead of swallowing a third of the screen. */
+  #game-header.crowded { flex-wrap: wrap; }
+  #game-header.crowded #game-timer { margin-right: auto; padding-left: 12px; line-height: 36px; }
+  #game-header.crowded #quitBtn { margin-top: 4px; margin-bottom: 4px; }
+  #game-header.crowded #scoreboard {
+    order: 3;
+    flex: 0 0 100%;
+    gap: 4px;
+    padding: 0 6px 6px;
+    min-height: 0;
+  }
+  #game-header.crowded .score-entry { font-size: 0.72rem; padding: 2px 5px; gap: 3px; }
+  #game-header.crowded .score-sprite { width: 20px; height: 20px; }
+  #game-header.crowded .score-stats { display: none; }
+  #game-header.crowded .score-name { max-width: 56px; }
 
   .lobby-options {
     align-items: stretch;
@@ -1041,8 +1187,8 @@ button:active { transform: scale(0.95); }
 
   /* Game grid: main on top, dpad bottom-left, bomb bottom-right */
   #game {
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
     grid-template-areas:
       "main main"
       "ctrl-dpad ctrl-bomb";
@@ -1072,8 +1218,8 @@ button:active { transform: scale(0.95); }
 @media (pointer: coarse) and (orientation: landscape) {
 
   #game {
-    grid-template-columns: 164px 1fr 114px;
-    grid-template-rows: 100vh;
+    grid-template-columns: 164px minmax(0, 1fr) 114px;
+    grid-template-rows: minmax(0, 1fr);
     grid-template-areas: "ctrl-dpad main ctrl-bomb";
   }
 
@@ -1084,6 +1230,7 @@ button:active { transform: scale(0.95); }
     justify-content: center;
     /* Offset down by header height so controls align with the canvas */
     padding-top: 44px;
+    min-height: 0;
   }
 
   #game-ctrl-bomb {
@@ -1100,7 +1247,7 @@ button:active { transform: scale(0.95); }
     left: 0;
     top: 44px;
     bottom: 0;
-    width: min(232px, 42vw);
+    width: min(232px, 42%);
     height: auto;
   }
 
@@ -1117,19 +1264,23 @@ button:active { transform: scale(0.95); }
     font-size: 1rem;
   }
 
-  /* Compact scoreboard */
+  /* Compact scoreboard: one row. With a full house the entries squeeze —
+     names give way first, then stats — rather than scrolling sideways. */
   #scoreboard {
     flex-wrap: nowrap;
-    overflow-x: auto;
-    gap: 8px;
+    overflow: hidden;
+    gap: 6px;
     padding: 4px 8px;
     min-height: 36px;
   }
 
   .score-entry {
     font-size: 0.75rem;
-    flex-shrink: 0;
+    flex: 0 1 auto;
   }
+
+  .score-name { flex: 0 1 auto; min-width: 0; }
+  .score-sprite, .score-color { flex-shrink: 0; }
 
   #game-timer {
     font-size: 0.9rem;
@@ -1149,6 +1300,7 @@ button:active { transform: scale(0.95); }
   align-items: center;
   justify-content: center;
   z-index: 100;
+  touch-action: none;
 }
 
 #roundEndDied {
@@ -1166,12 +1318,14 @@ button:active { transform: scale(0.95); }
   text-align: center;
   text-shadow: 3px 3px 0 #000;
   padding: 30px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 /* =====================
    QUIT MODAL
    ===================== */
-#quitModal {
+.modal {
   position: fixed;
   top: 0; left: 0; right: 0; bottom: 0;
   background: rgba(0, 0, 0, 0.75);
@@ -1179,26 +1333,96 @@ button:active { transform: scale(0.95); }
   align-items: center;
   justify-content: center;
   z-index: 200;
+  padding: 16px;
+  touch-action: none;
 }
 
-#quitModalBox {
+#bootModal { z-index: 210; } /* can open on top of the in-game menu */
+
+.modal-box {
   background: #16213e;
   border: 2px solid #ff6b35;
   border-radius: 12px;
   padding: 28px 36px;
   text-align: center;
+  max-width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
-#quitModalBox p {
+.modal-box > p {
   font-size: 1.3rem;
   margin-bottom: 20px;
   color: #eee;
+}
+
+.modal-box > p.modal-sub {
+  font-size: 0.9rem;
+  color: #aaa;
+  margin-top: -10px;
+}
+
+/* "Someone stuck? Boot them" — the list under the quit buttons */
+#quitBootSection {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid #333;
+}
+
+.modal-box > div > p.boot-heading,
+.boot-heading {
+  font-size: 0.8rem;
+  color: #aaa;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 10px;
+}
+
+.boot-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  text-align: left;
+}
+.boot-row .player-name { flex: 1; font-weight: 600; }
+.boot-status { font-size: 0.75rem; color: #999; }
+
+.boot-row-btn {
+  flex-shrink: 0;
+  padding: 7px 14px;
+  font-size: 0.85rem;
+  background: transparent;
+  color: #e88;
+  border: 1px solid #a44;
+}
+.boot-row-btn:hover, .boot-row-btn:active { background: #c0392b; color: #fff; border-color: #c0392b; }
+
+#bootConfirm {
+  background: #c0392b;
+  color: #fff;
+  padding: 14px 32px;
+  font-size: 1.1rem;
+  min-width: 110px;
+  min-height: 48px;
+}
+
+#bootCancel {
+  background: #444;
+  color: #eee;
+  padding: 14px 32px;
+  font-size: 1.1rem;
+  min-width: 110px;
+  min-height: 48px;
 }
 
 .quit-buttons {
   display: flex;
   gap: 16px;
   justify-content: center;
+  flex-wrap: wrap;
 }
 
 #quitConfirm {
