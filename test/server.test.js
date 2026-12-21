@@ -576,3 +576,31 @@ test('rules: a direction tapped while the autoSpeed curse has control is not rep
   const q = g.player(0);
   assert.deepEqual([q.x, q.y, q.moving], [...restAt, false], 'moved on its own after the curse ended');
 });
+
+test('rules: walking towards a kicked bomb stops it in front of you instead of passing through it', () => {
+  // Try a range of timings so the player is caught at every point of a step.
+  for (let delay = 0; delay < 16; delay++) {
+    const g = loadGame().start(2);
+    g.ev(`(() => {
+      const a = players[playerOrder[0]]; a.x = a.targetX = 9; a.y = a.targetY = 3;
+      const b = players[playerOrder[1]]; b.x = b.targetX = 13; b.y = b.targetY = 11;
+      const bomb = { x: 3, y: 3, owner: 'nobody', timer: 3, range: 1 };
+      bombs.push(bomb);
+      kickBomb(bomb, 1, 0); // sliding right, towards Ann
+    })()`);
+    g.tick(delay);
+    g.input(0, { action: 'dir', dir: 'left' });
+    let slid = 0;
+    for (let i = 0; i < 120; i++) {
+      const kb = g.ev('kickedBombs[0]');
+      g.tick();
+      const b = g.ev('bombs[0]');
+      if (!b) break;
+      const p = g.player(0);
+      assert.ok(b.x < p.x, `delay ${delay}: bomb at x=${b.x} is on or past Ann at x=${p.x}`);
+      // When it stops it should be on a tile, not yanked back from half-way into the next one.
+      if (kb && !g.ev('kickedBombs.length')) slid = kb.moveProgress;
+    }
+    assert.ok(slid < 0.25, `delay ${delay}: bomb jumped back ${slid.toFixed(2)} of a tile when it stopped`);
+  }
+});

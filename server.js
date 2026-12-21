@@ -788,6 +788,8 @@ function tryMove(id, p, dir) {
     if (p.hasKick) kickBomb(bomb, dx, dy);
     return false;
   }
+  // Nor into the tile a kicked bomb is already sliding into.
+  if (kickedBombs.some(kb => kb.moveProgress > 0 && kb.bomb.x + kb.dx === nx && kb.bomb.y + kb.dy === ny)) return false;
 
   // Players standing still block the tile; bumping into one passes on a curse.
   for (const oid of playerOrder) {
@@ -950,7 +952,8 @@ function gameTickInner() {
     const hitsBomb = bombs.some(b => b !== kb.bomb && b.x === nx && b.y === ny);
     const hitsPlayer = playerOrder.some(id => {
       const p = players[id];
-      return p.alive && p.x === nx && p.y === ny;
+      // Someone stepping into that tile blocks it too, or bomb and player pass through each other.
+      return p.alive && ((p.x === nx && p.y === ny) || (p.moving && p.targetX === nx && p.targetY === ny));
     });
 
     if (hitsWall || hitsBomb || hitsPlayer) {
