@@ -893,13 +893,14 @@ function updateScoreboard(players) {
       ${thumb}
       <span class="score-name">${escapeHtml(p.name)}</span>
       <span class="score-badges">${badges.join('')}</span>
-      <span class="score-stats">${p.wins}W ${p.score}P</span>
+      <span class="score-stats">${p.wins}W<span class="score-pts"> ${p.score}P</span></span>
     </div>`;
   }).join('');
   if (html === lastScoreHtml) return;
   lastScoreHtml = html;
   scoreboard.innerHTML = html;
-  gameHeader.classList.toggle('crowded', players.length > 4);
+  gameHeader.classList.toggle('crowded', players.length > 2); // compact layout on portrait phones
+  gameHeader.classList.toggle('packed', players.length > 4);  // …and no room for the win counts
 }
 
 // --- Round End ---

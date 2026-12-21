@@ -55,7 +55,7 @@ input, textarea, select {
   user-select: text;
 }
 @media (pointer: coarse) {
-  input[type="text"], select, textarea { font-size: 16px !important; }
+  #lobby-chat-input, #game-chat-input, .lobby-options select { font-size: 16px !important; }
 }
 
 /* The lobby scrolls internally when its content is taller than the screen */
@@ -89,11 +89,12 @@ input, textarea, select {
 /* =====================
    LOBBY
    ===================== */
+/* Full width, with the content held to a 480px column by the side padding —
+   so a thumb dragging in the margins still scrolls the lobby. */
 #lobby {
   text-align: center;
-  padding: 20px;
+  padding: 20px max(20px, calc(50% - 240px));
   width: 100%;
-  max-width: 520px;
 }
 
 #lobby h1 {
@@ -402,7 +403,9 @@ button:active { transform: scale(0.95); }
   display: flex;
   flex-direction: column;
   gap: 4px;
-  overscroll-behavior: contain;
+  /* No overscroll containment here: once the log is at its end the drag must
+     carry on scrolling the lobby, or on a short (landscape) screen the chat
+     swallows every drag and the buttons below it can't be reached. */
   touch-action: pan-y;
 }
 
@@ -1189,7 +1192,8 @@ button:active { transform: scale(0.95); }
   #game-header.crowded .score-entry { font-size: 0.72rem; padding: 2px 5px; gap: 3px; }
   #game-header.crowded .score-sprite { width: 20px; height: 20px; }
   #game-header.crowded .pu-badge-icon-standalone { width: 16px; height: 16px; }
-  #game-header.crowded .score-stats { display: none; }
+  #game-header.crowded .score-pts { display: none; }   /* wins and points are the same number */
+  #game-header.packed .score-stats { display: none; }
   #game-header.crowded .score-name { max-width: 56px; }
 
   .lobby-options {
@@ -1305,6 +1309,7 @@ button:active { transform: scale(0.95); }
 
   .score-name { flex: 0 1 auto; min-width: 0; }
   .score-sprite, .score-color { flex-shrink: 0; }
+  #game-header.crowded .score-pts { display: none; } /* "2W" survives the squeeze longer than "2W 2P" */
 
   #game-timer {
     font-size: 0.9rem;

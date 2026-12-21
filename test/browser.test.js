@@ -981,3 +981,63 @@ test('d-pad: sliding across the gap between two buttons does not blip a stop', {
   assert.deepEqual(await dirsSent(page), ['right', 'down', 'null']);
   await t.end();
 }));
+
+// One-finger drag with real touch events (what a thumb does).
+async function drag(page, x, y, dx, dy, steps = 8) {
+  const t = await touch(page);
+  await t.start([Math.round(x), Math.round(y)]);
+  for (let i = 1; i <= steps; i++) await t.move([Math.round(x + dx * i / steps), Math.round(y + dy * i / steps)]);
+  await t.end();
+  await sleep(120);
+}
+
+test('landscape phone: the bottom of the lobby can be reached by dragging, wherever the thumb lands', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open(devices['iPhone 13 landscape']);
+  await joinAs(page, 'Joel');
+  const bots = [];
+  for (const n of ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie']) {
+    const c = new Client(server, n, { sprite: n + '.png' }); await c.enter(); bots.push(c);
+  }
+  for (let i = 0; i < 12; i++) bots[i % bots.length].send({ type: 'chat', text: 'chat line ' + i });
+  await page.waitForFunction(() => document.querySelectorAll('#lobby-chat-messages .chat-msg').length === 12);
+  const [W, H] = await page.evaluate(() => [innerWidth, innerHeight]);
+  const leaveVisible = () => page.evaluate(() => {
+    const r = document.getElementById('leaveLobbyBtn').getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight + 1;
+  });
+
+  // Down the middle — across the player list, then the chat log, then the options.
+  let reached = false;
+  for (let i = 0; i < 14 && !reached; i++) {
+    await drag(page, W / 2, H * 0.8, 0, -H * 0.55);
+    reached = await leaveVisible();
+  }
+  assert.ok(reached, 'stuck part-way: the chat log swallowed the drags (scrollTop ' +
+    await page.evaluate(() => `${lobbyDiv.scrollTop}/${lobbyDiv.scrollHeight - lobbyDiv.clientHeight}`) + ')');
+
+  // And from the empty margin beside the lobby column.
+  await page.evaluate(() => { lobbyDiv.scrollTop = 0; });
+  await drag(page, 40, H * 0.8, 0, -H * 0.55);
+  assert.ok(await page.evaluate(() => lobbyDiv.scrollTop > 40), 'a drag in the side margin did nothing');
+  assertStill(await pageMovement(page), 'landscape lobby after dragging');
+}));
+
+test('portrait phone, 3–4 players: compact header, and the win counts stay visible', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open(devices['iPhone SE']);
+  await joinAs(page, 'Joel');
+  const bots = [];
+  for (const n of ['Christian', 'Carolyn', 'Grayson']) { const c = new Client(server, n, { sprite: n + '.png' }); await c.enter(); bots.push(c); }
+  await page.waitForFunction(() => !startBtn.disabled && document.querySelectorAll('#playerList .player-tag').length === 4);
+  await page.click('#startBtn');
+  for (const b of bots) b.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.grid && scoreboard.children.length === 4);
+  await sleep(200);
+  const m = await page.evaluate(() => ({
+    header: gameHeader.offsetHeight,
+    stats: [...document.querySelectorAll('.score-stats')].map(e => e.getBoundingClientRect().width > 0 ? e.innerText.trim() : null),
+    board: canvas.getBoundingClientRect().width
+  }));
+  assert.ok(m.header <= 110, `header is ${m.header}px tall with 4 players`);
+  assert.deepEqual(m.stats, ['0W', '0W', '0W', '0W']);
+  assert.ok(m.board >= 300, `board only ${m.board}px wide`);
+}));
