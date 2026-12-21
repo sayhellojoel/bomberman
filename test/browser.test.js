@@ -197,6 +197,19 @@ async function roundWith(open, server, device, names, setup) {
   return { page, bots };
 }
 
+test('a long name cannot make the boot dialog scroll sideways', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open(devices['iPhone SE']);
+  await joinAs(page, 'Joel');
+  const bot = new Client(server, 'WWWWWWWWWWWW'); await bot.enter();
+  await page.click('.boot-btn[data-name="WWWWWWWWWWWW"]');
+  const box = await page.evaluate(() => {
+    const b = bootModal.querySelector('.modal-box');
+    return [b.scrollWidth, b.clientWidth];
+  });
+  assert.ok(box[0] <= box[1], 'boot dialog scrolls sideways: ' + box);
+  assertStill(await pageMovement(page), 'boot dialog');
+}));
+
 test('a long winner name stays on screen in the "you died" overlay', { skip: SKIP }, scenario(async ({ server, open }) => {
   const { page } = await roundWith(open, server, devices['iPhone SE'], ['Dan']);
   const r = await page.evaluate(() => {

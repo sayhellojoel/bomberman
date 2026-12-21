@@ -1360,6 +1360,7 @@ button:active { transform: scale(0.95); }
   font-size: 1.3rem;
   margin-bottom: 20px;
   color: #eee;
+  overflow-wrap: anywhere; /* a long name must not make the dialog scroll sideways */
 }
 
 .modal-box > p.modal-sub {
