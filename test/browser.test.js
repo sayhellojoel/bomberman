@@ -254,6 +254,16 @@ for (const [label, device] of [
   }));
 }
 
+test('landscape with a full house: every face in the scoreboard stays whole', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await roundWith(open, server, devices['iPhone SE landscape'], ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie']);
+  const cut = await page.evaluate(() => [...document.querySelectorAll('.score-entry')].filter(e => {
+    const s = e.querySelector('.score-sprite').getBoundingClientRect(), r = e.getBoundingClientRect(), b = scoreboard.getBoundingClientRect();
+    return s.right > r.right + 0.5 || s.right > b.right + 0.5 || s.bottom > b.bottom + 0.5;
+  }).length);
+  assert.equal(cut, 0, `${cut} of 8 players are shown as a sliver`);
+  assertStill(await pageMovement(page), '8-player landscape game');
+}));
+
 // ─────────────────────────────────────────────── refresh / reconnect / "limbo"
 
 test('refreshing in the lobby puts you straight back in your seat', { skip: SKIP }, scenario(async ({ server, open }) => {

@@ -1275,9 +1275,11 @@ button:active { transform: scale(0.95); }
   }
 
   /* Compact scoreboard: one row. With a full house the entries squeeze —
-     names give way first, then stats — rather than scrolling sideways. */
+     names give way first, then stats — rather than scrolling sideways. Each
+     entry keeps room for its face (the 30px basis); only when not even the
+     faces fit (a small phone, 8 players) does it take a second row. */
   #scoreboard {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     overflow: hidden;
     gap: 6px;
     padding: 4px 8px;
@@ -1286,7 +1288,8 @@ button:active { transform: scale(0.95); }
 
   .score-entry {
     font-size: 0.75rem;
-    flex: 0 1 auto;
+    flex: 1 1 30px;
+    max-width: max-content;
   }
 
   .score-name { flex: 0 1 auto; min-width: 0; }
