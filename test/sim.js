@@ -41,7 +41,7 @@ function loadGame() {
     start(n = 2, mapIndex = 0) {
       ev(`selectedMap = ${mapIndex}`);
       for (let i = 0; i < n; i++) {
-        const ws = { readyState: 0, send() {} };
+        const ws = { readyState: 1, send() {} }; // "open", and swallows whatever it is sent
         ev('handleJoin')(ws, { v: 2, name: 'P' + i, deviceId: 'sim-' + i });
         sockets.push(ws);
       }

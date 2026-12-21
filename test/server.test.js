@@ -695,7 +695,7 @@ test('http: the home-screen icons are real PNGs that load', withServer(async ser
 test('rules: a dead player leaving just as the round is decided does not turn the win into a draw', () => {
   const g = loadGame().start(2);
   // Someone is queued, watching.
-  g.ev('handleJoin')({ readyState: 0, send() {} }, { v: 2, name: 'Watcher', deviceId: 'sim-watcher' });
+  g.ev('handleJoin')({ readyState: 1, send() {} }, { v: 2, name: 'Watcher', deviceId: 'sim-watcher' });
   assert.equal(g.ev('waitingOrder.length'), 1);
   const [a, b] = g.ev('playerOrder.slice()');
   g.ev(`players['${b}'].alive = false`);
