@@ -264,6 +264,22 @@ test('landscape with a full house: every face in the scoreboard stays whole', { 
   assertStill(await pageMovement(page), '8-player landscape game');
 }));
 
+test('installed on a notched iPhone: a full quit menu stays clear of the notch and home bar', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const insets = { top: 0, bottom: 21, left: 47, right: 47 }; // iPhone 13, landscape, home-screen app
+  const { page } = await roundWith(open, server, devices['iPhone 13 landscape'], ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie'], async p => {
+    const cdp = await p.context().newCDPSession(p);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets });
+  });
+  await page.tap('#quitBtn');
+  await page.waitForSelector('#quitBootList .boot-row');
+  const box = await page.evaluate(() => {
+    const r = document.getElementById('quitModalBox').getBoundingClientRect();
+    return { left: r.left, right: innerWidth - r.right, bottom: innerHeight - r.bottom };
+  });
+  assert.ok(box.bottom >= insets.bottom && box.left >= insets.left && box.right >= insets.right,
+    'quit menu runs under the notch / home bar: ' + JSON.stringify(box));
+}));
+
 test('d-pad fits on a 320px-wide phone', { skip: SKIP }, scenario(async ({ server, open }) => {
   const { page } = await roundWith(open, server, devices['iPhone SE'], ['Dan'], async p => {
     await p.evaluate(() => setControlType('dpad'));
