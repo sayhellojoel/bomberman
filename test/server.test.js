@@ -532,3 +532,28 @@ test('http: serves the app, stamps the build, and refuses to leave public/', wit
   assert.equal((await get(server.http + '/8%20bit%20originals/Adam.png')).status, 200);
   assert.ok(server.alive());
 }));
+
+// ──────────────────────────────────────────────── game rules (in-process, fake clock)
+
+const { loadGame } = require('./sim');
+
+test('rules: a bomb kicked into a burning tile goes off there instead of sliding through the fire', () => {
+  const g = loadGame().start(2);
+  g.ev(`(() => {
+    const a = players[playerOrder[0]]; a.x = a.targetX = 1; a.y = a.targetY = 3; a.hasKick = true;
+    const b = players[playerOrder[1]]; b.x = b.targetX = 13; b.y = b.targetY = 11;
+    bombs.push({ x: 2, y: 3, owner: 'nobody', timer: 3, range: 1 });
+    explosions.push({ x: 4, y: 3, timer: 10 }); // a long-burning blast two tiles ahead
+  })()`);
+  g.input(0, { action: 'dir', dir: 'right' });
+  g.tick(2);
+  g.input(0, { action: 'dir', dir: null });
+  let furthest = 2;
+  for (let i = 0; i < 90 && g.ev('bombs.length'); i++) {
+    g.tick();
+    for (const b of g.ev('bombs')) furthest = Math.max(furthest, b.x);
+  }
+  assert.equal(g.ev('bombs.length'), 0, 'the bomb is still sliding about long after reaching the fire');
+  assert.ok(furthest <= 4, `the bomb slid through the fire to x=${furthest}`);
+  assert.ok(g.ev('explosions.some(e => e.x === 5 && e.y === 3)'), 'it exploded on the burning tile');
+});

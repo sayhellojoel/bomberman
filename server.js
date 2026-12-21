@@ -965,8 +965,11 @@ function gameTickInner() {
     }
   }
 
-  // Update bomb timers
-  bombs.forEach(b => { b.timer -= dt; });
+  // Update bomb timers. A bomb sitting in fire (kicked into a blast) goes off now.
+  bombs.forEach(b => {
+    b.timer -= dt;
+    if (explosions.some(e => e.x === b.x && e.y === b.y)) b.timer = 0;
+  });
 
   // Explode expired bombs — use find-loop so chain explosions can't corrupt indices
   let guard = 0;
