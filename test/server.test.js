@@ -910,3 +910,55 @@ test('rules: a held direction that stops being confirmed is let go (stalled conn
   g.seconds(1);
   assert.equal(g.player(0).x, rest);
 });
+
+// ───────────────────────────────────────── follow-ups from the second verification
+
+test('rules: a twitch of the stick into another direction and straight back is not played out as a step', () => {
+  for (const flick of ['up', 'left']) {
+    const g = loadGame().start(2);
+    onRow3(g, 1);
+    g.input(0, { action: 'dir', dir: 'right' });
+    while (!(g.player(0).x === 4 && g.player(0).moving)) g.tick();
+    g.input(0, { action: 'dir', dir: flick });   // no second key underneath: a joystick / d-pad swerve
+    g.tick(2);                                   // 33ms
+    g.input(0, { action: 'dir', dir: 'right' });
+    const path = [];
+    for (let i = 0; i < 60; i++) {
+      g.tick();
+      const p = g.player(0);
+      const at = p.x + ',' + p.y;
+      if (path[path.length - 1] !== at) path.push(at);
+    }
+    assert.deepEqual(path.slice(0, 4), ['4,3', '5,3', '6,3', '7,3'], `${flick} twitch: went ${path.join(' → ')}`);
+  }
+});
+
+test('rules: a deliberate sidestep (held long enough to mean it) is still honoured', () => {
+  const g = loadGame().start(2);
+  onRow3(g, 1);
+  g.input(0, { action: 'dir', dir: 'right' });
+  while (!(g.player(0).x === 4 && g.player(0).moving)) g.tick();
+  g.input(0, { action: 'dir', dir: 'up' });
+  g.tick(6);                                     // 100ms
+  g.input(0, { action: 'dir', dir: 'right' });
+  g.seconds(1);
+  assert.deepEqual([g.player(0).x, g.player(0).y], [5, 2]);
+});
+
+test('rules: nothing pressed in the last moments of the autoSpeed curse is replayed after it', () => {
+  for (let lead = 1; lead <= 8; lead++) {
+    const g = loadGame().start(2);
+    g.setRandom(() => 0.3); // the curse always lurches 'down'; column x=7 is open floor
+    g.ev(`(() => {
+      const a = players[playerOrder[0]]; a.x = a.targetX = 7; a.y = a.targetY = 1; a.curse = 'autoSpeed'; a.curseTimer = 0.5;
+      const b = players[playerOrder[1]]; b.x = b.targetX = 13; b.y = b.targetY = 11;
+    })()`);
+    g.tick(30 - lead);
+    g.input(0, { action: 'dir', dir: 'right' });
+    g.input(0, { action: 'dir', dir: null });
+    g.input(0, { action: 'move', dir: 'right' }); // the legacy single-step message too
+    while (g.player(0).curse) g.tick();
+    g.seconds(1);
+    assert.equal(g.player(0).x, 7, `tap ${lead} ticks before the curse ended was replayed`);
+  }
+});

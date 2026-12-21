@@ -28,6 +28,7 @@ const HEARTBEAT_MS       = envMs('HEARTBEAT_MS', 5000) || 5000; // ping interval
 // keep its character running blind until the heartbeat noticed. 0 disables.
 const HOLD_TIMEOUT_MS    = envMs('HOLD_TIMEOUT_MS', 600);
 const MAX_QUEUED_TAPS    = 2;    // distinct presses remembered while a step is in progress
+const BLIP_MS            = 70;   // a change of direction undone this quickly was a twitch, not a turn
 
 // Grid dimensions — small maps are 15×13, large maps are 23×19
 const GRID_W_SMALL = 15;
@@ -566,7 +567,7 @@ function lowestFreeColorIndex() {
 function clearInputs(p) {
   p.heldDir = null;  // direction currently held down
   p.heldAt = 0;      // when the client last confirmed it
-  p.taps = [];       // fresh presses not yet acted on — each is good for exactly one step, even if already released
+  p.taps = [];       // fresh presses not yet acted on ({ dir, at, soft }) — each is good for exactly one step, even if already released
   p.altDir = null;   // fallback direction to keep moving in while heldDir is blocked
   p.altSteps = 0;    // how many more steps that fallback is good for (Infinity while the key is physically held)
 }
@@ -870,7 +871,8 @@ function beginStep(id, p, now) {
     p.altSteps = 0;
   }
 
-  const tap = p.taps.shift() || null;
+  const queued = p.taps.shift();
+  const tap = queued ? queued.dir : null;
   const held = p.heldDir;
 
   const first = tap || held;
@@ -923,6 +925,7 @@ function updatePlayer(id, dt, now) {
   if (p.curse) {
     p.curseTimer -= dt;
     if (p.curseTimer <= 0) {
+      if (p.curse === 'autoSpeed') p.taps.length = 0; // nothing pressed under the curse outlives it
       p.curse = null;
       p.curseTimer = 0;
     }
@@ -1476,13 +1479,25 @@ function handleMessage(ws, msg) {
           return;
         }
         const prev = p.heldDir;
+        const now = Date.now();
+        const alt = isDir(msg.alt) && msg.alt !== dir && msg.alt !== REVERSE[dir] ? msg.alt : null;
         // A press that hasn't been acted on yet is kept (up to a couple), so a
         // quick tap of another direction while one is held, or several quick
         // taps in a row, are all honoured rather than overwritten.
-        if (fresh && dir !== prev && p.taps.length < MAX_QUEUED_TAPS) p.taps.push(dir);
+        //
+        // The exception is a twitch: the stick sliding from one direction into
+        // another and straight back within a few hundredths of a second. That
+        // swerve ("soft": it came from a turn, with no key held underneath) is
+        // forgotten when it is undone that fast, rather than played out as a
+        // step sideways. Nothing is queued while the autoSpeed curse has the
+        // controls.
+        if (fresh && dir !== prev && p.curse !== 'autoSpeed') {
+          const last = p.taps[p.taps.length - 1];
+          if (last && last.soft && now - last.at < BLIP_MS) p.taps.pop();
+          if (p.taps.length < MAX_QUEUED_TAPS) p.taps.push({ dir, at: now, soft: !!prev && !alt });
+        }
         p.heldDir = dir;
-        p.heldAt = Date.now();
-        const alt = isDir(msg.alt) && msg.alt !== dir && msg.alt !== REVERSE[dir] ? msg.alt : null;
+        p.heldAt = now;
         if (alt) {
           // A second key is physically held: fall back to it for as long as it is.
           p.altDir = alt;
@@ -1503,7 +1518,9 @@ function handleMessage(ws, msg) {
         }
       } else if (msg.action === 'move') {
         // Single step (kept for older clients)
-        if (isDir(msg.dir) && p.taps.length < MAX_QUEUED_TAPS) p.taps.push(msg.dir);
+        if (isDir(msg.dir) && p.curse !== 'autoSpeed' && p.taps.length < MAX_QUEUED_TAPS) {
+          p.taps.push({ dir: msg.dir, at: Date.now(), soft: false });
+        }
       } else if (msg.action === 'bomb') {
         placeBomb(p.id);
       }
