@@ -343,6 +343,22 @@ test('a queued spectator takes over when a player leaves mid-round', withServer(
   assert.equal(s.grid[dan.y][dan.x], '_', 'spawned on open floor');
 }));
 
+test('a spectator is not dropped into a round that has already been decided', withServer(async server => {
+  const [a, b] = await startRound(server, ['Ann', 'Bob']);
+  const w = new Client(server, 'Wes');
+  await w.enter();
+  // Bob blows himself up; Ann leaves while the result is settling.
+  b.send({ type: 'input', action: 'bomb' });
+  await a.untilState(s => s.players.some(p => p.id === b.id && !p.alive), 5000, 'Bob dead');
+  a.send({ type: 'leave' });
+  const end = await w.next('roundEnd', 2000);
+  assert.ok(!w.has('midgameJoin'), 'Wes was put into a round that was already over');
+  assert.ok(!end.winner || end.winner.id !== w.id, 'Wes credited with a win for a round he never played');
+  const lobby = await w.untilLobby();
+  assert.deepEqual(names(lobby).sort(), ['Bob', 'Wes']);
+  assert.ok(lobby.players.every(p => p.wins === 0));
+}));
+
 // ───────────────────────────────────────────────────────────────────────── boot
 
 test('anyone can boot a player from the lobby, and the booted player can rejoin', withServer(async server => {

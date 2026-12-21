@@ -697,8 +697,8 @@ function removeMember(id) {
         if (waitingOrder.length > 0) endRound();
       } else if (!roundEndTimer) {
         // Not once the round is already decided (the short settle before it is
-        // called): a spectator dropped in now would be counted as a second
-        // survivor and turn the winner's win into a draw.
+        // called): a spectator dropped in now would be counted as a survivor —
+        // handed the win outright, or turning the real winner's win into a draw.
         promoteWaiterMidGame();
       }
     }
