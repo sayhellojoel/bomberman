@@ -14,6 +14,8 @@
        A new build is therefore a new URL, which no cache can answer stale.
        Served unstamped (e.g. straight off disk) the query is simply ignored. -->
   <link rel="manifest" href="manifest.json?v=__BUILD__">
+  <!-- iOS uses this for the home-screen icon (it ignores the manifest's SVG) -->
+  <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="stylesheet" href="style.css?v=__BUILD__">
 </head>
 <body>

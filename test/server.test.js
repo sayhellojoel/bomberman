@@ -604,3 +604,19 @@ test('rules: walking towards a kicked bomb stops it in front of you instead of p
     assert.ok(slid < 0.25, `delay ${delay}: bomb jumped back ${slid.toFixed(2)} of a tile when it stopped`);
   }
 });
+
+// iOS ignores SVG (and data: URL) icons for the home screen and falls back to
+// a screenshot of the page; Android wants a real ≥192px PNG to make the app.
+test('http: the home-screen icons are real PNGs that load', withServer(async server => {
+  const index = (await get(server.http + '/')).body;
+  const touch = index.match(/<link rel="apple-touch-icon"[^>]*href="([^"]+)"/);
+  assert.ok(touch, 'no apple-touch-icon in index.html');
+  const manifest = JSON.parse((await get(server.http + '/manifest.json')).body);
+  const pngs = manifest.icons.filter(i => i.type === 'image/png' && !/^data:/.test(i.src));
+  assert.ok(pngs.some(i => parseInt(i.sizes, 10) >= 512) && pngs.some(i => parseInt(i.sizes, 10) === 192), 'manifest lacks 192/512 PNG icons');
+  for (const src of [touch[1], ...pngs.map(i => i.src)]) {
+    const res = await get(new URL(src, server.http + '/').href);
+    assert.equal(res.status, 200, src);
+    assert.equal(res.headers['content-type'], 'image/png', src);
+  }
+}));
