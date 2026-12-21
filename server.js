@@ -875,16 +875,28 @@ function beginStep(id, p, now) {
   const tap = queued ? queued.dir : null;
   const held = p.heldDir;
 
+  // A tapped turn that isn't open here gets the same grace as a held one: if
+  // something else carries the player on, it is tried once more at the next
+  // tile (where the gap usually is) before being forgotten.
+  const keepTap = () => {
+    if (queued && !queued.retried) {
+      queued.retried = true;
+      p.taps.unshift(queued);
+    }
+  };
+
   const first = tap || held;
   if (first && tryMove(id, p, steer(p, first))) {
     if (first === held && p.altSteps !== Infinity) p.altDir = null; // made the turn
     return true;
   }
   if (tap && held && held !== tap && tryMove(id, p, steer(p, held))) {
+    keepTap();
     if (p.altSteps !== Infinity) p.altDir = null;
     return true;
   }
   if (held && p.altDir && p.altSteps > 0 && tryMove(id, p, steer(p, p.altDir))) {
+    if (tap) keepTap();
     p.altSteps--; // Infinity stays Infinity
     return true;
   }
@@ -1487,14 +1499,15 @@ function handleMessage(ws, msg) {
         //
         // The exception is a twitch: the stick sliding from one direction into
         // another and straight back within a few hundredths of a second. That
-        // swerve ("soft": it came from a turn, with no key held underneath) is
-        // forgotten when it is undone that fast, rather than played out as a
-        // step sideways. Nothing is queued while the autoSpeed curse has the
-        // controls.
+        // swerve ("soft": a change of position, not a key or button the client
+        // reports as a press of its own) is forgotten when it is undone that
+        // fast, rather than played out as a step sideways. Nothing is queued
+        // while the autoSpeed curse has the controls.
         if (fresh && dir !== prev && p.curse !== 'autoSpeed') {
           const last = p.taps[p.taps.length - 1];
           if (last && last.soft && now - last.at < BLIP_MS) p.taps.pop();
-          if (p.taps.length < MAX_QUEUED_TAPS) p.taps.push({ dir, at: now, soft: !!prev && !alt });
+          const soft = !!prev && !alt && msg.press !== true;
+          if (p.taps.length < MAX_QUEUED_TAPS) p.taps.push({ dir, at: now, soft, retried: false });
         }
         p.heldDir = dir;
         p.heldAt = now;
@@ -1519,7 +1532,7 @@ function handleMessage(ws, msg) {
       } else if (msg.action === 'move') {
         // Single step (kept for older clients)
         if (isDir(msg.dir) && p.curse !== 'autoSpeed' && p.taps.length < MAX_QUEUED_TAPS) {
-          p.taps.push({ dir: msg.dir, at: Date.now(), soft: false });
+          p.taps.push({ dir: msg.dir, at: Date.now(), soft: false, retried: false });
         }
       } else if (msg.action === 'bomb') {
         placeBomb(p.id);

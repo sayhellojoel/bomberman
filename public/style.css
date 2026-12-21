@@ -772,9 +772,19 @@ button:active { transform: scale(0.95); }
   font-size: 0.72rem;
   white-space: nowrap;
 }
-/* With four or more players the name needs the room more than the win count
-   (which the lobby shows anyway) */
+/* game.js sets these from the width a card has actually ended up with: when it
+   is narrow the name needs the room more than the win count (which the lobby
+   shows anyway), and when it is very narrow only the face is shown — rather
+   than either being squeezed to a clipped sliver. */
 #game-header.packed .score-stats { display: none; }
+#game-header.faces-only .score-name { display: none; }
+
+/* Someone whose connection has dropped: the card itself shows it (as their
+   character does on the board), so it reads even when there is only room for
+   a face. The word "offline" is added where there is room for it. */
+.score-entry.score-offline { outline: 1px dashed rgba(255, 255, 255, 0.5); outline-offset: -1px; }
+.score-offline .score-sprite, .score-offline .score-color { opacity: 0.4; }
+#game-header.faces-only .pu-offline { display: none; }
 
 /* Powerup badges — always one line: wrapping made the header (and so the
    board) change size every time someone picked something up */
@@ -1215,7 +1225,8 @@ button:active { transform: scale(0.95); }
     order: 3;
     flex: 0 0 100%;
     display: grid;
-    grid-template-columns: repeat(var(--score-cols, 4), minmax(0, 1fr));
+    grid-template-columns: repeat(var(--score-cols, 4), minmax(0, 200px));
+    justify-content: center; /* on a tablet the cards stay card-sized instead of stretching */
     gap: 4px;
     padding: 0 6px 6px;
     min-height: 0;

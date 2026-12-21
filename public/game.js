@@ -877,19 +877,22 @@ function updateScoreboard(players) {
     const isMe = p.id === myId;
     const badges = [];
 
+    // Status first: when a card is too narrow for everything, it is the
+    // power-ups at the end that get clipped, not "offline" or the curse.
+    if (p.alive && p.connected === false) badges.push(`<span class="pu-badge pu-offline" title="Connection lost">offline</span>`);
+    if (p.curse)          badges.push(`<span class="pu-badge pu-curse" title="Cursed">☠</span>`);
     if (p.bombRange >= 8) badges.push(iconBadge('FF', 'pu-fire',   'Full Fire'));
     else if (p.bombRange > 1) badges.push(iconBadge('F', 'pu-fire', `F:${p.bombRange}`));
     if (p.maxBombs > 1)   badges.push(iconBadge('B',  'pu-bomb',   `B:${p.maxBombs}`));
     if (p.speed > 1)      badges.push(iconBadge('S',  'pu-speed',  `S:${p.speed}`));
     if (p.hasKick)        badges.push(iconBadge('K',  'pu-kick',   'K'));
     if (p.hasShield)      badges.push(iconBadge('SH', 'pu-shield', 'SH'));
-    if (p.curse)          badges.push(`<span class="pu-badge pu-curse" title="Cursed">☠</span>`);
-    if (p.alive && p.connected === false) badges.push(`<span class="pu-badge pu-offline" title="Connection lost">offline</span>`);
 
     const thumb = p.sprite
       ? `<img class="score-sprite" src="${spriteUrl(p.sprite)}" alt="">`
       : `<div class="score-color" style="background:${escapeHtml(p.color)}"></div>`;
-    return `<div class="score-entry ${p.alive ? '' : 'score-dead'}${isMe ? ' score-me' : ''}">
+    const offline = p.alive && p.connected === false;
+    return `<div class="score-entry ${p.alive ? '' : 'score-dead'}${isMe ? ' score-me' : ''}${offline ? ' score-offline' : ''}">
       ${thumb}
       <span class="score-name">${escapeHtml(p.name)}</span>
       <span class="score-badges">${badges.join('')}</span>
@@ -902,7 +905,21 @@ function updateScoreboard(players) {
   // Layout hints for style.css: cards in the row, and columns when stacked in portrait
   scoreboard.style.setProperty('--score-n', String(Math.max(1, players.length)));
   scoreboard.style.setProperty('--score-cols', String(Math.max(1, Math.min(4, players.length))));
-  gameHeader.classList.toggle('packed', players.length > 3); // names need the room more than win counts
+  fitScoreboard();
+}
+
+// What a card has room for depends on how wide it has ended up: below about
+// 100px the win count goes (the name needs the room more), and below about 56px
+// the name goes too, leaving the face — rather than showing either as a
+// clipped sliver. Card width comes from the grid alone, never from what is in
+// the card, so this cannot feed back on itself.
+function fitScoreboard() {
+  const card = scoreboard.firstElementChild;
+  if (!card) return;
+  const w = card.getBoundingClientRect().width;
+  if (!w) return;
+  gameHeader.classList.toggle('packed', w < 98);
+  gameHeader.classList.toggle('faces-only', w < 56);
 }
 
 // --- Round End ---
@@ -1044,6 +1061,7 @@ function resizeCanvas() {
     canvas.style.height = h + 'px';
     drawFrame(performance.now()); // don't leave a blank board until the next frame
   }
+  fitScoreboard();
 }
 
 window.addEventListener('resize', resizeCanvas);
@@ -1539,7 +1557,13 @@ function currentInput() {
 
 // force: send even if unchanged (the server forgets what was held at the start
 // of each round and after a reconnect).
-function pushInput(force) {
+//
+// press: this direction is a separate, deliberate press — a key, or a d-pad
+// button put down with its own finger — as opposed to wherever a stick or a
+// sliding thumb happens to be at this instant. The server never second-guesses
+// a press, however brief; a swerve of the stick that is undone within a few
+// hundredths of a second it treats as a twitch.
+function pushInput(force, press) {
   const { dir, alt } = currentInput();
   if (!force && dir === sentDir && alt === sentAlt) return;
   sentDir = dir;
@@ -1547,12 +1571,13 @@ function pushInput(force) {
   if (inLobby) return;
   const msg = { type: 'input', action: 'dir', dir };
   if (alt) msg.alt = alt;
+  if (press && dir) msg.press = true;
   send(msg);
 }
 
-function setTouchDir(dir) {
+function setTouchDir(dir, press) {
   touchDir = dir;
-  pushInput();
+  pushInput(false, press);
 }
 
 // While a direction is held, confirm it a few times a second. The server stops
@@ -1614,7 +1639,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (!heldKeys.includes(key)) {
       heldKeys.push(key);
-      pushInput();
+      pushInput(false, true);
     }
   }
 });
@@ -1623,13 +1648,13 @@ document.addEventListener('keyup', (e) => {
   // macOS never reports the key-up of a key released while Cmd is down, so
   // when Cmd itself comes up, assume everything did.
   if (e.key === 'Meta') {
-    if (heldKeys.length) { heldKeys.length = 0; pushInput(); }
+    if (heldKeys.length) { heldKeys.length = 0; pushInput(false, true); }
     return;
   }
   const i = heldKeys.indexOf(moveKey(e));
   if (i !== -1) {
     heldKeys.splice(i, 1);
-    pushInput();
+    pushInput(false, true);
   }
 });
 
@@ -1934,7 +1959,8 @@ applyControlType();
     if (btn) btn.classList.toggle('dpad-active', on);
   }
 
-  function startDir(id, dir) {
+  // press: a finger put down on the button (as opposed to sliding onto it).
+  function startDir(id, dir, press) {
     const prior = activeTouches.get(id);
     if (prior === dir) return;
     // Re-insert so this touch becomes the most recent one.
@@ -1942,7 +1968,7 @@ applyControlType();
     if (prior && !isHeld(prior)) highlight(prior, false);
     activeTouches.set(id, dir);
     highlight(dir, true);
-    setTouchDir(currentDir());
+    setTouchDir(currentDir(), press);
   }
 
   function endTouch(id, silent) {
@@ -1965,7 +1991,7 @@ applyControlType();
     if (inLobby) return;
     for (const t of e.changedTouches) {
       const dir = dirAt(t.clientX, t.clientY);
-      if (dir) startDir(t.identifier, dir);
+      if (dir) startDir(t.identifier, dir, true);
     }
   }, { passive: false });
 
@@ -1983,7 +2009,7 @@ applyControlType();
       const fx = (t.clientX - box.left) / box.width;
       const fy = (t.clientY - box.top) / box.height;
       const outside = fx < 0 || fx > 1 || fy < 0 || fy > 1;
-      const middle = Math.abs(fx - 0.5) < 0.14 && Math.abs(fy - 0.5) < 0.14;
+      const middle = Math.abs(fx - 0.5) < 0.16 && Math.abs(fy - 0.5) < 0.16; // the centre cell, edge to edge
       if ((outside || middle) && activeTouches.has(t.identifier)) endTouch(t.identifier);
     }
   }, { passive: false });
@@ -2005,7 +2031,7 @@ applyControlType();
     if (!btn) return;
     e.preventDefault();
     mouseHeld = true;
-    startDir('mouse', btn.dataset.dir);
+    startDir('mouse', btn.dataset.dir, true);
   });
   window.addEventListener('mouseup', () => {
     if (!mouseHeld) return;

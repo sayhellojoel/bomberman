@@ -1356,3 +1356,89 @@ test('joystick: engages at 16px, not before; its zone keeps out of the home-indi
   const gap = await page.evaluate(() => Math.round(innerHeight - document.getElementById('joystick-zone').getBoundingClientRect().bottom));
   assert.equal(gap, 34);
 }));
+
+// ─────────────────────────────────────── follow-ups from the final verification
+
+test('scoreboard: status stays visible and nothing is shown as a clipped sliver', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const NAMES = ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie'];
+  const se3 = { viewport: { width: 667, height: 375 }, hasTouch: true, isMobile: true, userAgent: devices['iPhone SE'].userAgent };
+  for (const [label, device, n] of [
+    ['SE portrait, 5 players', devices['iPhone SE'], 4],
+    ['SE landscape, 3 players', devices['iPhone SE landscape'], 2],
+    ['iPhone 13 landscape, 8 players', devices['iPhone 13 landscape'], 7],
+    ['667px landscape, 8 players', se3, 7],
+    ['iPad portrait, 2 players', devices['iPad (gen 7)'], 1],
+    ['desktop, 8 players', { viewport: { width: 1100, height: 700 } }, 7]
+  ]) {
+    const { page, bots } = await roundWith(open, server, device, NAMES.slice(0, n));
+    // Everyone holds everything; the second player is cursed and has lost their connection.
+    await page.evaluate(() => {
+      const real = updateScoreboard;
+      window.updateScoreboard = ps => real(ps.map((p, i) => ({
+        ...p, bombRange: 3, maxBombs: 3, speed: 2, hasKick: true,
+        curse: i === 1 ? 'reversed' : null, connected: i !== 1
+      })));
+    });
+    await page.waitForFunction(() => !!document.querySelector('.pu-offline'));
+    await sleep(150);
+    const m = await page.evaluate(() => {
+      const inside = (el, box) => { const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(); return r.width > 0 && r.left >= b.left - 0.5 && r.right <= b.right + 0.5; };
+      const cards = [...document.querySelectorAll('.score-entry')];
+      return {
+        cardW: Math.round(cards[0].getBoundingClientRect().width),
+        offlineWord: inside(document.querySelector('.pu-offline'), cards[1]),
+        offlineCard: cards[1].classList.contains('score-offline') &&
+          parseFloat(getComputedStyle(cards[1].querySelector('.score-sprite')).opacity) < 0.6 &&
+          cards.filter(c => c.classList.contains('score-offline')).length === 1,
+        curse: inside(document.querySelector('.pu-curse'), cards[1]),
+        names: cards.map(c => { const e = c.querySelector('.score-name'); return getComputedStyle(e).display === 'none' ? 'hidden' : Math.round(e.getBoundingClientRect().width); }),
+        stats: cards.map(c => { const e = c.querySelector('.score-stats'); return getComputedStyle(e).display === 'none' ? 'hidden' : (inside(e, c) ? 'ok' : 'clipped'); })
+      };
+    });
+    assert.ok(m.offlineCard, `${label}: the offline player's card is not marked`);
+    if (m.cardW >= 56) assert.ok(m.offlineWord, `${label}: the "offline" badge is clipped out of the card (card ${m.cardW}px)`);
+    assert.ok(m.curse, `${label}: the curse badge is clipped out of the card (card ${m.cardW}px)`);
+    assert.ok(m.names.every(w => w === 'hidden' || w >= 22), `${label}: names shown as slivers: ${m.names}`);
+    assert.ok(m.stats.every(st => st !== 'clipped'), `${label}: win count cut off: ${m.stats}`);
+    assert.ok(m.cardW <= 201, `${label}: cards stretched to ${m.cardW}px`);
+    await page.context().close();
+    for (const b of bots) await b.close();
+    await sleep(900);
+  }
+}));
+
+test('keys and d-pad buttons are reported as presses; stick positions and slides are not', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const presses = page => page.evaluate(() =>
+    window.__sent.filter(m => m.type === 'input' && m.action === 'dir').map(m => `${m.dir}${m.press ? '!' : ''}`));
+
+  const { page } = await inRound(open, server);
+  await clearSent(page);
+  await page.keyboard.down('ArrowRight');
+  await page.keyboard.down('ArrowLeft');
+  await page.keyboard.up('ArrowLeft');
+  await page.keyboard.up('ArrowRight');
+  assert.deepEqual(await presses(page), ['right!', 'left!', 'right!', 'null']);
+
+  const t = await touch(page);
+  const [cx, cy] = await zoneCentre(page);
+  await clearSent(page);
+  await t.start([cx, cy]);
+  await t.move([cx + 30, cy]);
+  await t.move([cx + 30, cy + 50]);
+  await t.end();
+  await sleep(40);
+  assert.deepEqual(await presses(page), ['right', 'down', 'null']);
+
+  await page.evaluate(() => setControlType('dpad'));
+  const centre = dir => page.evaluate(d => {
+    const r = document.querySelector(`.dpad-btn[data-dir="${d}"]`).getBoundingClientRect();
+    return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+  }, dir);
+  const right = await centre('right'), down = await centre('down');
+  await clearSent(page);
+  await t.start(right);           // a finger put down on Right…
+  await t.move(down);             // …slid onto Down
+  await t.end();
+  await sleep(40);
+  assert.deepEqual(await presses(page), ['right!', 'down', 'null']);
+}));
