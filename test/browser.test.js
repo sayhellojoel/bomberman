@@ -231,28 +231,60 @@ test('in-game chat from someone with a long name still shows the message', { ski
 // Everyone picks up a few power-ups (as they would mid-round).
 const withPowerups = page => page.evaluate(() => {
   const real = updateScoreboard;
-  window.updateScoreboard = ps => real(ps.map(p => ({ ...p, bombRange: 3, maxBombs: 3, speed: 2, hasKick: true })));
+  window.updateScoreboard = ps => real(ps.map(p => ({ ...p, bombRange: 3, maxBombs: 3, speed: 2, hasKick: true, curse: 'reversed' })));
 });
 
-for (const [label, device] of [
-  ['phone landscape', () => devices['iPhone 13 landscape']],
-  ['small phone', () => devices['iPhone SE']]
+for (const [label, device, others] of [
+  ['phone landscape, 4 players', () => devices['iPhone 13 landscape'], ['Dan', 'Jer', 'Adam']],
+  ['small phone, 4 players', () => devices['iPhone SE'], ['Dan', 'Jer', 'Adam']],
+  ['small phone, 8 players', () => devices['iPhone SE'], ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie']],
+  ['phone, 8 players', () => devices['iPhone 13'], ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie']],
+  ['desktop, 4 players', () => ({ viewport: { width: 1100, height: 700 } }), ['Dan', 'Jer', 'Adam']]
 ]) {
   test(`${label}: picking up power-ups does not grow the header or shrink the board`, { skip: SKIP }, scenario(async ({ server, open }) => {
-    const { page } = await roundWith(open, server, device(), ['Dan', 'Jer', 'Adam']);
+    const { page } = await roundWith(open, server, device(), others);
     const measure = () => page.evaluate(() => ({
-      board: [canvas.getBoundingClientRect().width, canvas.getBoundingClientRect().height],
-      entries: [...document.querySelectorAll('.score-entry')].map(e => Math.round(e.getBoundingClientRect().height))
+      header: gameHeader.offsetHeight,
+      board: [canvas.getBoundingClientRect().width, canvas.getBoundingClientRect().height, Math.round(canvas.getBoundingClientRect().top)]
     }));
     const before = await measure();
     await withPowerups(page);
-    await page.waitForFunction(() => document.querySelectorAll('.score-badges > *').length >= 16);
-    await sleep(150);
+    await page.waitForFunction(k => document.querySelectorAll('.score-badges > *').length >= 5 * k, others.length + 1);
+    await sleep(200);
     const after = await measure();
-    assert.ok(after.entries.every(h => h <= 34), 'scoreboard entries grew extra lines: ' + after.entries);
-    if (label === 'phone landscape') assert.deepEqual(after.board, before.board, 'the board shrank');
+    assert.equal(after.header, before.header, 'the header changed height');
+    assert.deepEqual(after.board, before.board, 'the board moved or changed size');
+    assert.ok(after.header <= innerHeightOf(device()) * 0.25, `header is ${after.header}px — over a quarter of the screen`);
   }));
 }
+const innerHeightOf = d => (d.viewport || {}).height || 600;
+
+test('scoreboard: names stay readable however many power-ups a player holds', { skip: SKIP }, scenario(async ({ server, open }) => {
+  for (const [device, others, minName] of [
+    [devices['iPhone 13 landscape'], ['Dan'], 40],
+    [devices['iPhone 13 landscape'], ['Dan', 'Jer', 'Adam'], 30],
+    [devices['iPhone SE'], ['Dan'], 40],
+    [devices['iPhone SE'], ['Dan', 'Jer', 'Adam'], 28]
+  ]) {
+    const { page, bots } = await roundWith(open, server, device, others);
+    await withPowerups(page);
+    await page.waitForFunction(k => document.querySelectorAll('.score-badges > *').length >= 5 * k, others.length + 1);
+    const m = await page.evaluate(() => ({
+      names: [...document.querySelectorAll('.score-name')].map(e => Math.round(e.getBoundingClientRect().width)),
+      me: document.querySelectorAll('.score-entry.score-me').length,
+      faces: [...document.querySelectorAll('.score-entry')].every(e => {
+        const f = e.querySelector('.score-sprite').getBoundingClientRect(), r = e.getBoundingClientRect();
+        return f.width >= 19 && f.right <= r.right + 0.5;
+      })
+    }));
+    assert.ok(m.names.every(w => w >= minName), `${others.length + 1} players, ${device.viewport.width}px: names squeezed to ${m.names}`);
+    assert.equal(m.me, 1, 'own card is highlighted');
+    assert.ok(m.faces, 'a face is cut off');
+    await page.context().close();
+    for (const b of bots) await b.close();
+    await sleep(900); // let the server empty before the next size
+  }
+}));
 
 test('landscape with a full house: every face in the scoreboard stays whole', { skip: SKIP }, scenario(async ({ server, open }) => {
   const { page } = await roundWith(open, server, devices['iPhone SE landscape'], ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie']);
@@ -1074,24 +1106,26 @@ test('landscape phone: the bottom of the lobby can be reached by dragging, where
   assertStill(await pageMovement(page), 'landscape lobby after dragging');
 }));
 
-test('portrait phone, 3–4 players: compact header, and the win counts stay visible', { skip: SKIP }, scenario(async ({ server, open }) => {
-  const page = await open(devices['iPhone SE']);
-  await joinAs(page, 'Joel');
-  const bots = [];
-  for (const n of ['Christian', 'Carolyn', 'Grayson']) { const c = new Client(server, n, { sprite: n + '.png' }); await c.enter(); bots.push(c); }
-  await page.waitForFunction(() => !startBtn.disabled && document.querySelectorAll('#playerList .player-tag').length === 4);
-  await page.click('#startBtn');
-  for (const b of bots) b.send({ type: 'ready' });
-  await page.waitForFunction(() => !inLobby && gameState && gameState.grid && scoreboard.children.length === 4);
-  await sleep(200);
-  const m = await page.evaluate(() => ({
-    header: gameHeader.offsetHeight,
-    stats: [...document.querySelectorAll('.score-stats')].map(e => e.getBoundingClientRect().width > 0 ? e.innerText.trim() : null),
-    board: canvas.getBoundingClientRect().width
-  }));
-  assert.ok(m.header <= 110, `header is ${m.header}px tall with 4 players`);
-  assert.deepEqual(m.stats, ['0W', '0W', '0W', '0W']);
-  assert.ok(m.board >= 300, `board only ${m.board}px wide`);
+test('portrait phone, 3 and 4 players: one row of cards, a modest header, a full-width board', { skip: SKIP }, scenario(async ({ server, open }) => {
+  for (const others of [['Christian', 'Carolyn'], ['Christian', 'Carolyn', 'Grayson']]) {
+    const { page, bots } = await roundWith(open, server, devices['iPhone SE'], others);
+    const m = await page.evaluate(() => ({
+      header: gameHeader.offsetHeight,
+      rows: new Set([...document.querySelectorAll('.score-entry')].map(e => Math.round(e.getBoundingClientRect().top))).size,
+      stats: [...document.querySelectorAll('.score-stats')].map(e => e.getBoundingClientRect().width > 0 ? e.innerText.trim() : null),
+      names: [...document.querySelectorAll('.score-name')].map(e => Math.round(e.getBoundingClientRect().width)),
+      board: canvas.getBoundingClientRect().width
+    }));
+    const n = others.length + 1;
+    assert.equal(m.rows, 1, `${n} players took ${m.rows} rows`);
+    assert.ok(m.header <= 110, `header is ${m.header}px tall with ${n} players`);
+    assert.ok(m.board >= 300, `board only ${m.board}px wide`);
+    assert.ok(m.names.every(w => w >= 28), `names squeezed to ${m.names}`);
+    if (n === 3) assert.deepEqual(m.stats, ['0W', '0W', '0W'], 'with three there is room for the win counts');
+    await page.context().close();
+    for (const b of bots) await b.close();
+    await sleep(900);
+  }
 }));
 
 test('a held direction is confirmed to the server, and a stalled connection stops the run', { skip: SKIP }, scenario(async ({ server, open }) => {
@@ -1116,4 +1150,123 @@ test('a held direction is confirmed to the server, and a stalled connection stop
   const me = bot.state.players.find(p => p.name === 'Joel');
   assert.equal(me.moving, false, 'still running long after the connection stalled');
   await page.keyboard.up('ArrowUp');
+}));
+
+// ─────────────────────────────────────── follow-ups from the second verification
+
+test('a mid-size phone on its side with a full house: one row of whole faces, board not squeezed', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const se3 = { viewport: { width: 667, height: 375 }, hasTouch: true, isMobile: true, userAgent: devices['iPhone SE'].userAgent };
+  const { page } = await roundWith(open, server, se3, ['Dan', 'Jer', 'Adam', 'Carolyn', 'Christian', 'Grayson', 'Maggie']);
+  const m = await page.evaluate(() => ({
+    header: gameHeader.offsetHeight,
+    rows: new Set([...document.querySelectorAll('.score-entry')].map(e => Math.round(e.getBoundingClientRect().top))).size,
+    cut: [...document.querySelectorAll('.score-entry')].filter(e => {
+      const f = e.querySelector('.score-sprite').getBoundingClientRect(), r = e.getBoundingClientRect();
+      return f.right > r.right + 0.5 || f.width < 19;
+    }).length,
+    board: canvas.getBoundingClientRect().height,
+    dpadTop: Math.round(parseFloat(getComputedStyle(document.getElementById('game-ctrl-dpad')).paddingTop))
+  }));
+  assert.equal(m.rows, 1);
+  assert.equal(m.cut, 0);
+  assert.ok(m.header <= 46, `header ${m.header}px`);
+  assert.ok(m.board >= 320, `board only ${m.board}px tall`);
+  assert.equal(m.dpadTop, m.header, 'side controls are offset by the real header height');
+}));
+
+test('a tab restored in the background waits until it is looked at before taking the seat back', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const context = await browser.newContext(PHONE());
+  try {
+    const page = await open(null, { context });
+    await joinAs(page, 'Joel');
+    const id = (await view(page)).myId;
+    const dan = new Client(server, 'Dan'); await dan.enter();
+    await dan.untilLobby(l => l.players.length === 2);
+
+    // The browser reloads the tab while it is not the one on screen.
+    await page.addInitScript(() => {
+      let state = 'hidden';
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => state === 'hidden' });
+      window.__show = () => { state = 'visible'; document.dispatchEvent(new Event('visibilitychange')); };
+    });
+    await page.reload();
+    await page.waitForSelector('.sprite-card');
+    await dan.untilLobby(l => l.players.length === 1);
+    await sleep(1500);
+    assert.equal(await page.evaluate(() => ws), null, 'a hidden tab connected by itself');
+    assert.equal(dan.lobby.players.length, 1);
+
+    await page.evaluate(() => window.__show());
+    await page.waitForFunction(() => !!myId && getComputedStyle(lobbyInfo).display !== 'none');
+    assert.equal((await view(page)).myId, id);
+    await dan.untilLobby(l => l.players.length === 2);
+  } finally {
+    await context.close();
+  }
+}));
+
+test('returning to the tab while watching after dying leaves the screen exactly as it was', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await joinAs(page, 'Joel');
+  const dan = new Client(server, 'Dan'); await dan.enter();
+  const jer = new Client(server, 'Jer'); await jer.enter();
+  await page.waitForFunction(() => !startBtn.disabled && document.querySelectorAll('#playerList .player-tag').length === 3);
+  await page.click('#startBtn');
+  dan.send({ type: 'ready' }); jer.send({ type: 'ready' });
+  await page.waitForFunction(() => !inLobby && gameState && gameState.players.length === 3);
+  await page.tap('#bombBtn');                          // Joel blows himself up; the other two play on
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('died-overlay')).display !== 'none', null, { timeout: 6000 });
+  await page.evaluate(() => { window.__card = scoreboard.firstElementChild; });
+  await setVisibility(page, 'hidden');
+  await setVisibility(page, 'visible');
+  await sleep(400);
+  const after = await page.evaluate(() => ({
+    died: getComputedStyle(document.getElementById('died-overlay')).display !== 'none',
+    sameBoard: scoreboard.firstElementChild === window.__card,
+    clock: gameTimerEl.textContent
+  }));
+  assert.ok(after.died, 'the "You died" overlay was wiped by coming back to the tab');
+  assert.ok(after.sameBoard, 'the round was re-initialised');
+  assert.notEqual(after.clock, '0:00');
+}));
+
+test('the round clock stops when the round does', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bot } = await inRound(open, server);
+  await sleep(1100);
+  bot.send({ type: 'input', action: 'bomb' });
+  await page.waitForFunction(() => getComputedStyle(roundEndDiv).display !== 'none', null, { timeout: 6000 });
+  const shown = await page.evaluate(() => gameTimerEl.textContent);
+  await sleep(1300);
+  assert.equal(await page.evaluate(() => gameTimerEl.textContent), shown);
+}, { ROUND_END_MS: '2500' }));
+
+test('the status banner says Connecting before the first join and Reconnecting after', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await page.evaluate(() => { setConnBanner(true); });
+  assert.match(await page.textContent('#conn-banner'), /^Connecting/);
+  await joinAs(page, 'Joel');
+  await page.evaluate(() => ws.close());
+  await page.waitForFunction(() => connBanner.style.display !== 'none');
+  assert.match(await page.textContent('#conn-banner'), /^Reconnecting/);
+}));
+
+test('touch devices: no text field is small enough to make iOS zoom in, and the name field is not shrunk', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open(devices['iPhone 13']);
+  const sizes = await page.evaluate(() => Object.fromEntries(
+    ['nameInput', 'lobby-chat-input', 'game-chat-input', 'mapSelect'].map(id => [id, parseFloat(getComputedStyle(document.getElementById(id)).fontSize)])));
+  for (const [id, px] of Object.entries(sizes)) assert.ok(px >= 16, `${id} is ${px}px`);
+  assert.ok(sizes.nameInput > 17, `name field shrunk to ${sizes.nameInput}px`);
+}));
+
+test('the board is drawn at once after a resize, not left blank until the next frame', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const alpha = await page.evaluate(() => {
+    gameMain.style.height = (gameMain.clientHeight - 60) + 'px';
+    resizeCanvas();                                       // what the ResizeObserver does, between frames
+    const a = ctx.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data[3];
+    gameMain.style.height = '';
+    return a;
+  });
+  assert.equal(alpha, 255, 'canvas was blank straight after resizing');
 }));

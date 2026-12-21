@@ -893,14 +893,16 @@ function updateScoreboard(players) {
       ${thumb}
       <span class="score-name">${escapeHtml(p.name)}</span>
       <span class="score-badges">${badges.join('')}</span>
-      <span class="score-stats">${p.wins}W<span class="score-pts"> ${p.score}P</span></span>
+      <span class="score-stats">${p.wins}W</span>
     </div>`;
   }).join('');
   if (html === lastScoreHtml) return;
   lastScoreHtml = html;
   scoreboard.innerHTML = html;
-  gameHeader.classList.toggle('crowded', players.length > 2); // compact layout on portrait phones
-  gameHeader.classList.toggle('packed', players.length > 4);  // …and no room for the win counts
+  // Layout hints for style.css: cards in the row, and columns when stacked in portrait
+  scoreboard.style.setProperty('--score-n', String(Math.max(1, players.length)));
+  scoreboard.style.setProperty('--score-cols', String(Math.max(1, Math.min(4, players.length))));
+  gameHeader.classList.toggle('packed', players.length > 3); // names need the room more than win counts
 }
 
 // --- Round End ---
@@ -1026,7 +1028,7 @@ function resizeCanvas() {
   const availW = gameMain.clientWidth;
   const availH = gameMain.clientHeight - headerH;
   if (availW <= 0 || availH <= 0) return;
-  gameMain.style.setProperty('--header-h', headerH + 'px');
+  gameDiv.style.setProperty('--header-h', headerH + 'px'); // overlays and side controls start below it
 
   const targetW = GRID_W * TILE;
   const targetH = GRID_H * TILE;
@@ -1124,7 +1126,9 @@ function noteSnapshot(next) {
 
 function updateRenderPositions(now) {
   if (!gameState) return;
-  const dt = lastRenderTime ? Math.min((now - lastRenderTime) / 1000, 0.1) : 0;
+  // (never negative: a redraw straight after a resize can be stamped a hair
+  // later than the animation frame that follows it)
+  const dt = lastRenderTime ? Math.max(0, Math.min((now - lastRenderTime) / 1000, 0.1)) : 0;
   lastRenderTime = now;
   // If snapshots stop arriving, stop carrying people forward after a moment.
   const elapsed = Math.min(Math.max((now - stateAt) / 1000, 0), 0.15);
@@ -2238,10 +2242,25 @@ window.addEventListener('scroll', pinPage, { passive: true });
 document.addEventListener('focusout', () => setTimeout(pinPage, 100));
 
 // --- Start ---
-// If this tab was in the game before a refresh, go straight back in.
-if (hadSession() && loadIdentity() && loadIdentity().sprite) {
+// If this tab was in the game before a refresh, go straight back in — once it
+// is actually being looked at. A tab the browser restores in the background
+// must not take the seat from wherever the player really is.
+function resumeSession() {
+  if (wantJoined) return;
   startJoining();
   joinBtn.textContent = 'Rejoining…';
+}
+if (hadSession() && loadIdentity() && loadIdentity().sprite) {
+  if (!pageHidden()) {
+    resumeSession();
+  } else {
+    const whenShown = () => {
+      if (pageHidden()) return;
+      document.removeEventListener('visibilitychange', whenShown);
+      if (hadSession()) resumeSession(); // (unless they've since left, or joined by hand)
+    };
+    document.addEventListener('visibilitychange', whenShown);
+  }
 }
 
 // Start render loop

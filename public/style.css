@@ -621,6 +621,7 @@ button:active { transform: scale(0.95); }
   max-width: 100%;
   padding: 0 12px;
   text-align: center;
+  word-break: break-word; /* older Safari */
   overflow-wrap: anywhere; /* long names wrap instead of running off both edges */
   font-size: 1.8rem;
   color: #ffd700;
@@ -682,30 +683,40 @@ button:active { transform: scale(0.95); }
   flex-shrink: 0;
 }
 
+/* Scoreboard: one card per player, in a single centred row (a phone held
+   upright stacks them differently — see the portrait rules further down).
+   --score-n / --score-cols are set from game.js. */
 #scoreboard {
-  display: flex;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(var(--score-n, 4), minmax(26px, 200px));
   justify-content: center;
-  flex-wrap: wrap;
-  padding: 6px 10px;
+  align-content: center;
+  gap: 6px;
+  padding: 1px 10px;
   flex: 1;
   min-height: 44px;
-  align-items: center;
   overflow: hidden;
   min-width: 0;
 }
 
+/* Each card has two lines: face, name and wins on the first, the player's
+   power-ups on the second. The second line is always there, and whatever does
+   not fit is clipped rather than wrapped — so the header, and with it the
+   board, stays exactly the same size all round, whatever anyone picks up.
+   When space is tight the name gives way first; the face never does. */
 .score-entry {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 20px 16px;
+  column-gap: 4px;
+  row-gap: 1px;
   align-items: center;
-  gap: 5px;
-  font-size: 0.85rem;
+  font-size: 0.75rem;
   font-weight: bold;
   background: rgba(255,255,255,0.05);
-  padding: 3px 7px;
+  padding: 1px 5px;
   border-radius: 5px;
   min-width: 0;
-  max-width: 100%;
   overflow: hidden;
 }
 
@@ -715,20 +726,20 @@ button:active { transform: scale(0.95); }
 }
 
 .score-color {
+  grid-area: 1 / 1;
   width: 12px;
   height: 12px;
   border-radius: 50%;
   border: 2px solid #fff;
-  flex-shrink: 0;
 }
 
 /* Sprite thumbnail in scoreboard */
 .score-sprite {
-  width: 22px;
-  height: 22px;
+  grid-area: 1 / 1;
+  width: 20px;
+  height: 20px;
   object-fit: contain;
   image-rendering: pixelated;
-  flex-shrink: 0;
   border-radius: 3px;
 }
 
@@ -748,25 +759,43 @@ button:active { transform: scale(0.95); }
 }
 
 .score-name {
-  max-width: 70px;
+  grid-area: 1 / 2;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .score-stats {
+  grid-area: 1 / 3;
   color: #ffd700;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   white-space: nowrap;
 }
+/* With four or more players the name needs the room more than the win count
+   (which the lobby shows anyway) */
+#game-header.packed .score-stats { display: none; }
 
 /* Powerup badges — always one line: wrapping made the header (and so the
    board) change size every time someone picked something up */
 .score-badges {
+  grid-area: 2 / 1 / 3 / -1;
   display: flex;
   gap: 2px;
   flex-wrap: nowrap;
   align-items: center;
+  height: 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+.score-badges .pu-badge-icon-standalone { width: 16px; height: 16px; flex-shrink: 0; }
+.score-badges .pu-badge {
+  min-width: 14px;
+  min-height: 14px;
+  padding: 0 3px;
+  font-size: 0.6rem;
+  line-height: 14px;
+  flex-shrink: 0;
 }
 
 .pu-badge {
@@ -1176,25 +1205,21 @@ button:active { transform: scale(0.95); }
   .player-tag .player-name { flex: 1; text-align: left; }
   #waiting-queue .player-tag { margin-bottom: 8px; }
 
-  /* 5+ players: the clock and quit button take the top line and the scoreboard
-     gets the full width beneath, with slimmer entries, so the header stays a
-     couple of rows instead of swallowing a third of the screen. */
-  #game-header.crowded { flex-wrap: wrap; }
-  #game-header.crowded #game-timer { margin-right: auto; padding-left: 12px; line-height: 36px; }
-  #game-header.crowded #quitBtn { margin-top: 4px; margin-bottom: 4px; }
-  #game-header.crowded #scoreboard {
+  /* Scoreboard on a phone held upright: the clock and quit button take the top
+     line and under them every player gets a small card (see "scoreboard cards"
+     further down), up to four to a row. */
+  #game-header { flex-wrap: wrap; }
+  #game-timer { margin-right: auto; padding-left: 12px; line-height: 36px; }
+  #quitBtn { margin-top: 4px; margin-bottom: 4px; }
+  #scoreboard {
     order: 3;
     flex: 0 0 100%;
+    display: grid;
+    grid-template-columns: repeat(var(--score-cols, 4), minmax(0, 1fr));
     gap: 4px;
     padding: 0 6px 6px;
     min-height: 0;
   }
-  #game-header.crowded .score-entry { font-size: 0.72rem; padding: 2px 5px; gap: 3px; }
-  #game-header.crowded .score-sprite { width: 20px; height: 20px; }
-  #game-header.crowded .pu-badge-icon-standalone { width: 16px; height: 16px; }
-  #game-header.crowded .score-pts { display: none; }   /* wins and points are the same number */
-  #game-header.packed .score-stats { display: none; }
-  #game-header.crowded .score-name { max-width: 56px; }
 
   .lobby-options {
     align-items: stretch;
@@ -1254,7 +1279,7 @@ button:active { transform: scale(0.95); }
     align-items: center;
     justify-content: center;
     /* Offset down by header height so controls align with the canvas */
-    padding-top: 44px;
+    padding-top: var(--header-h, 44px);
     min-height: 0;
   }
 
@@ -1263,14 +1288,14 @@ button:active { transform: scale(0.95); }
     display: flex;
     align-items: center;
     justify-content: center;
-    padding-top: 44px;
+    padding-top: var(--header-h, 44px);
   }
 
   /* Joystick zone: the control column (164px) plus a slice of the board, from
      just under the header down to the bottom edge. */
   #joystick-zone {
     left: 0;
-    top: 44px;
+    top: calc(env(safe-area-inset-top, 0px) + var(--header-h, 44px));
     bottom: env(safe-area-inset-bottom, 0px);
     width: min(232px, 42%);
     height: auto;
@@ -1289,32 +1314,24 @@ button:active { transform: scale(0.95); }
     font-size: 1rem;
   }
 
-  /* Compact scoreboard: one row. With a full house the entries squeeze —
-     names give way first, then stats — rather than scrolling sideways. Each
-     entry keeps room for its face (the 30px basis); only when not even the
-     faces fit (a small phone, 8 players) does it take a second row. */
+  /* Scoreboard in landscape: the single row of cards, a little tighter. With
+     a full house they narrow down to just the face. */
   #scoreboard {
-    flex-wrap: wrap;
-    overflow: hidden;
-    gap: 6px;
-    padding: 4px 8px;
-    min-height: 36px;
+    gap: 4px;
+    padding: 1px 8px;
   }
-
-  .score-entry {
-    font-size: 0.75rem;
-    flex: 1 1 30px;
-    max-width: max-content;
-  }
-
-  .score-name { flex: 0 1 auto; min-width: 0; }
-  .score-sprite, .score-color { flex-shrink: 0; }
-  #game-header.crowded .score-pts { display: none; } /* "2W" survives the squeeze longer than "2W 2P" */
+  #scoreboard .score-entry { padding: 1px 3px; }
 
   #game-timer {
     font-size: 0.9rem;
     padding: 0 6px;
   }
+}
+
+/* A very small phone on its side with a full house: not even the faces fit in
+   one row, so let the cards take a second one rather than cut them. */
+@media (pointer: coarse) and (orientation: landscape) and (max-width: 620px) {
+  #scoreboard { grid-template-columns: repeat(auto-fit, minmax(26px, 1fr)); }
 }
 
 /* =====================
@@ -1348,6 +1365,7 @@ button:active { transform: scale(0.95); }
   text-shadow: 3px 3px 0 #000;
   padding: 30px;
   max-width: 100%;
+  word-break: break-word; /* older Safari */
   overflow-wrap: anywhere;
 }
 
@@ -1388,6 +1406,7 @@ button:active { transform: scale(0.95); }
   font-size: 1.3rem;
   margin-bottom: 20px;
   color: #eee;
+  word-break: break-word; /* older Safari */
   overflow-wrap: anywhere; /* a long name must not make the dialog scroll sideways */
 }
 
