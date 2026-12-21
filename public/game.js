@@ -735,6 +735,7 @@ function updateLobbyUI(data) {
   }
 
   // Drop rate — don't fight the slider while this player is dragging it
+  serverDropRate = data.itemDropRate;
   if (!draggingDropRate) {
     dropRate.value = data.itemDropRate;
     dropRateVal.textContent = data.itemDropRate + '%';
@@ -1966,10 +1967,18 @@ mapSelect.addEventListener('blur', () => {
 // echoes of our own changes) must not yank it back.
 let draggingDropRate = false;
 let dropRateSettle = null;
+let serverDropRate = null; // latest value from the server, applied once the drag settles
 dropRate.addEventListener('input', () => {
   draggingDropRate = true;
   clearTimeout(dropRateSettle);
-  dropRateSettle = setTimeout(() => { draggingDropRate = false; }, 600);
+  dropRateSettle = setTimeout(() => {
+    draggingDropRate = false;
+    // Someone else may have moved it meanwhile; their update was skipped above.
+    if (serverDropRate !== null) {
+      dropRate.value = serverDropRate;
+      dropRateVal.textContent = serverDropRate + '%';
+    }
+  }, 600);
   dropRateVal.textContent = dropRate.value + '%';
   send({ type: 'setDropRate', rate: dropRate.value });
 });

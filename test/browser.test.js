@@ -387,6 +387,28 @@ test('a spectator watches the round live and is seated in the lobby afterwards',
   assert.deepEqual(tags.sort(), ['Ann', 'Bob', 'Cat', 'Joel']);
 }));
 
+// ──────────────────────────────────────────────────────────────── lobby options
+
+test('drop-rate slider: after two people move it at once, it shows what the server has', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const page = await open();
+  await joinAs(page, 'Joel');
+  const dan = new Client(server, 'Dan'); await dan.enter();
+  await page.waitForFunction(() => document.querySelectorAll('#playerList .player-tag').length === 2);
+  const drag = v => page.evaluate(x => { dropRate.value = x; dropRate.dispatchEvent(new Event('input')); }, v);
+
+  await drag(45);
+  await sleep(80);
+  dan.send({ type: 'setDropRate', rate: 70 }); // Dan's change lands while Joel's thumb is still on it
+  await sleep(80);
+  await drag(50);
+  await sleep(30);
+  dan.send({ type: 'setDropRate', rate: 70 });
+  await dan.untilLobby(l => l.itemDropRate === 70);
+  await sleep(1200); // Joel has let go; no further lobby updates arrive
+  assert.deepEqual(await page.evaluate(() => [dropRate.value, dropRateVal.textContent]), ['70', '70%'],
+    'slider shows a drop rate the round will not use');
+}));
+
 // ───────────────────────────────────────────────────────────────────── controls
 
 const dirsSent = page => page.evaluate(() =>
