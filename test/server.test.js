@@ -75,6 +75,37 @@ test('a second connection from the same device takes the seat over instead of be
   assert.deepEqual(names(l2).sort(), ['Ann', 'Bob']);
 }));
 
+test('a join still in flight from the replaced connection does not steal the seat back', withServer(async server => {
+  const other = new Client(server, 'Other');
+  await other.enter();
+  const x1 = new Client(server, 'Ann', { deviceId: 'phone-1' });
+  await x1.enter();
+  const x2 = new Client(server, 'Ann', { deviceId: 'phone-1' });
+  await x2.connect();
+
+  // The old connection keeps sending join (a second tab retrying) while the new
+  // one joins, so some of its joins land after it has been told it was replaced.
+  let spam = true;
+  (function loop() {
+    if (!spam) return;
+    if (x1.ws.readyState === WebSocket.OPEN) x1.join();
+    setImmediate(loop);
+  })();
+  await sleep(5);
+  x2.join();
+  await x2.next('joined');
+  await sleep(30);
+  spam = false;
+
+  await sleep(1500); // past the forced close of the replaced socket
+  assert.ok(!x2.has('replaced'), 'the newest connection was replaced by the old one');
+  assert.ok(!x2.closed, 'the newest connection was closed');
+  other.clear();
+  other.send({ type: 'sync' });
+  const lobby = await other.next('lobby');
+  assert.deepEqual(names(lobby).sort(), ['Ann', 'Other'], 'Ann lost her seat');
+}));
+
 test('a client from before the update is told to refresh', withServer(async server => {
   const old = new Client(server, 'Old');
   await old.connect();

@@ -1241,6 +1241,9 @@ function memberFor(ws) {
 }
 
 function handleJoin(ws, msg) {
+  // A connection already on its way out (e.g. just replaced by a newer one)
+  // must not take a seat: it would close moments later and take the seat with it.
+  if (ws.readyState !== 1) return;
   if (msg.v !== PROTOCOL) {
     // A tab still running a client from before the last update.
     sendTo(ws, { type: 'error', message: 'The game was updated. Refresh the page to get the new version.' });
