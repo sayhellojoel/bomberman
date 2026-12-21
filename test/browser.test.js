@@ -220,6 +220,14 @@ test('a long winner name stays on screen in the "you died" overlay', { skip: SKI
   assert.ok(r[0] >= 0 && r[1] <= r[2], 'winner name is cut off: ' + r);
 }));
 
+test('in-game chat from someone with a long name still shows the message', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page, bots } = await roundWith(open, server, devices['iPhone SE'], ['WWWWWWWWWWWW']);
+  bots[0].send({ type: 'chat', text: 'watch out' });
+  await page.waitForSelector('#game-chat-messages .chat-msg-text', { state: 'attached' });
+  const w = await page.evaluate(() => document.querySelector('#game-chat-messages .chat-msg-text').getBoundingClientRect().width);
+  assert.ok(w >= 40, `message squeezed to ${w}px`);
+}));
+
 // ─────────────────────────────────────────────── refresh / reconnect / "limbo"
 
 test('refreshing in the lobby puts you straight back in your seat', { skip: SKIP }, scenario(async ({ server, open }) => {

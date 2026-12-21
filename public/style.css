@@ -533,6 +533,10 @@ button:active { transform: scale(0.95); }
   font-weight: bold;
   white-space: nowrap;
   flex-shrink: 0;
+  /* A long name must leave room for the message itself */
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chat-msg-text {
