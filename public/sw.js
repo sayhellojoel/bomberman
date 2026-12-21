@@ -32,19 +32,21 @@ self.addEventListener('fetch', (e) => {
   const isImage = /\.(png|jpg|jpeg|gif|webp)$/i.test(url.pathname);
 
   if (isImage) {
-    // Cache-first for images — sprites and icons don't change between rounds
-    e.respondWith(
-      caches.match(e.request).then(cached => {
-        if (cached) return cached;
-        return fetch(e.request).then(response => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(e.request, clone));
-          }
-          return response;
-        });
-      })
-    );
+    // Stale-while-revalidate for images: answer from the cache at once (sprites
+    // and icons don't change between rounds), but check the server behind the
+    // scenes so a picture replaced under the same name shows up on the next
+    // load instead of never. no-cache = a cheap ETag revalidation, not a refetch.
+    const cacheP = caches.open(CACHE_NAME);
+    let stored = null;
+    const fresh = fetch(e.request, { cache: 'no-cache' }).then(response => {
+      if (response.ok) {
+        const clone = response.clone();
+        stored = cacheP.then(cache => cache.put(e.request, clone));
+      }
+      return response;
+    });
+    e.respondWith(cacheP.then(cache => cache.match(e.request)).then(cached => cached || fresh));
+    e.waitUntil(fresh.then(() => stored).catch(() => {}));
   } else {
     // Network-first for everything else. Same-origin answers are kept as the
     // offline fallback (e.g. the character list), one copy per URL.

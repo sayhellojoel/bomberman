@@ -805,3 +805,36 @@ test('launching the installed app while the server is down still boots the clien
     await server.stop();
   }
 });
+
+// Sprites are swapped by hand now and then (same file name, new picture). The
+// service worker must not keep handing out the old picture for ever.
+test('a replaced sprite image reaches players who already have the old one', { skip: SKIP }, async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { ROOT } = require('./helpers');
+  const sprites = path.join(ROOT, 'public', '8 bit originals');
+  const file = path.join(ROOT, 'public', `__swtest-${process.pid}.png`);
+  const url = '/' + path.basename(file);
+  fs.copyFileSync(path.join(sprites, 'Dan.png'), file);
+  const server = await startServer();
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 700 } });
+  try {
+    const page = await ctx.newPage();
+    await page.goto(server.http + '/');
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload();
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const size = () => page.evaluate(u => fetch(u).then(r => r.arrayBuffer()).then(b => b.byteLength), url);
+    assert.equal(await size(), fs.statSync(file).size);
+
+    fs.copyFileSync(path.join(sprites, 'Joel.png'), file);
+    const want = fs.statSync(file).size;
+    let got;
+    for (let i = 0; i < 3 && got !== want; i++) { got = await size(); await sleep(200); } // at most one load behind
+    assert.equal(got, want, 'still serving the old picture');
+  } finally {
+    await ctx.close();
+    await server.stop();
+    fs.rmSync(file, { force: true });
+  }
+});
