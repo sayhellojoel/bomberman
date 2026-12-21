@@ -657,6 +657,19 @@ test('joystick + bomb at the same time: a second finger neither steals nor stops
   assert.deepEqual(await dirsSent(page), ['right', 'null']);
 }));
 
+test('bomb button: two thumbs drumming on it drop one bomb per tap', { skip: SKIP }, scenario(async ({ server, open }) => {
+  const { page } = await inRound(open, server);
+  const t = await touch(page);
+  const [bx, by] = await page.evaluate(() => { const r = bombBtn.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; });
+  await clearSent(page);
+  await t.start([bx - 10, by, 1]);                       // thumb A down
+  await t.start([bx - 10, by, 1], [bx + 10, by, 2]);     // thumb B down while A is still on it
+  await t.move([bx + 10, by, 2]);                        // A lifts
+  await t.end();                                         // B lifts
+  await sleep(60);
+  assert.equal(await page.evaluate(() => window.__sent.filter(m => m.action === 'bomb').length), 2, 'two taps, two bombs');
+}));
+
 test('joystick: a cancelled touch (call, notification, app switch) lets go', { skip: SKIP }, scenario(async ({ server, open }) => {
   const { page } = await inRound(open, server);
   const t = await touch(page);

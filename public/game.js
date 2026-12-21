@@ -1895,14 +1895,16 @@ applyControlType();
   });
 }());
 
-// Bomb button: touchstart for instant response; touchend as fallback if touchstart was swallowed
-let _bombTouchStartFired = false;
+// Bomb button: touchstart for instant response; touchend as fallback if touchstart was swallowed.
+// Tracked per finger: with two thumbs on the button, one thumb's lift must not
+// look like a tap whose touchstart went missing.
+const _bombTouches = new Set();
 let _bombLastTouchAt = 0;
 const bombBtnEl = document.getElementById('bombBtn');
 bombBtnEl.addEventListener('touchstart', (e) => {
   e.preventDefault();
   e.stopPropagation();
-  _bombTouchStartFired = true;
+  for (const t of e.changedTouches) _bombTouches.add(t.identifier);
   _bombLastTouchAt = Date.now();
   dropBomb();
 }, { passive: false });
@@ -1910,13 +1912,16 @@ bombBtnEl.addEventListener('touchend', (e) => {
   e.preventDefault();
   e.stopPropagation();
   _bombLastTouchAt = Date.now();
-  if (!_bombTouchStartFired) {
+  let missed = false;
+  for (const t of e.changedTouches) if (!_bombTouches.delete(t.identifier)) missed = true;
+  if (missed) {
     // touchstart was swallowed by something — fire now instead
     dropBomb();
   }
-  _bombTouchStartFired = false;
 }, { passive: false });
-bombBtnEl.addEventListener('touchcancel', () => { _bombTouchStartFired = false; });
+bombBtnEl.addEventListener('touchcancel', (e) => {
+  for (const t of e.changedTouches) _bombTouches.delete(t.identifier);
+});
 // Mouse (desktop, or a touch laptop's trackpad). A click that merely follows a
 // touch we already handled is ignored.
 bombBtnEl.addEventListener('click', () => {
