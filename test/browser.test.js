@@ -760,3 +760,48 @@ test('names and chat cannot inject markup', { skip: SKIP }, scenario(async ({ se
   assert.equal(await page.$('#playerList img[src="x"], #lobby-chat-messages img[src="x"]'), null);
   assert.equal(await page.getAttribute('.boot-btn', 'data-name'), '"><img src=x');
 }));
+
+// ────────────────────────────────────────────────────────────────── PWA / offline
+
+// The installed app opened while the server is down (laptop asleep, between
+// restarts) must still boot the real client — styled, with its reconnect logic
+// running — rather than a bare unstyled page that stays dead after the server
+// comes back.
+test('launching the installed app while the server is down still boots the client', { skip: SKIP }, async () => {
+  let server = await startServer();
+  const port = server.port;
+  const ctx = await browser.newContext({ viewport: { width: 900, height: 700 } });
+  try {
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(server.http + '/');
+    await page.waitForSelector('.sprite-card');
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload(); // now controlled by the service worker, as a relaunch would be
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller && document.querySelectorAll('.sprite-card').length > 1);
+    await sleep(300); // let the worker finish writing its cache
+
+    await server.stop();
+    await page.reload();
+    await page.waitForLoadState('load');
+    const offline = await page.evaluate(() => ({
+      script: typeof handleMessage === 'function',
+      styled: getComputedStyle(document.getElementById('lobby')).display !== 'inline',
+      sprites: document.querySelectorAll('.sprite-card').length
+    }));
+    assert.ok(offline.script, 'game.js did not load offline');
+    assert.ok(offline.styled, 'style.css did not load offline');
+    assert.ok(offline.sprites > 1, 'character list unavailable offline');
+
+    // The server comes back: joining works without relaunching the app.
+    server = await startServer({ PORT: String(port) });
+    await page.click('.sprite-card[data-sprite="Joel.png"]');
+    await page.click('#joinBtn');
+    await page.waitForFunction(() => !!myId && getComputedStyle(lobbyInfo).display !== 'none', null, { timeout: 8000 });
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+    await server.stop();
+  }
+});

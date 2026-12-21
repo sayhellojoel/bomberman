@@ -6,10 +6,11 @@
 // If this file is ever served unsubstituted the name is simply constant.
 const CACHE_NAME = 'bomberman-__BUILD__';
 
-// Offline fallback only. game.js and style.css are deliberately absent: they're
-// requested with a ?v=<build> query, so a precached copy under the bare path
-// could only ever be the wrong one. They're network-first below in any case.
-const ASSETS = ['/', '/index.html', '/manifest.json'];
+// Offline fallback only (everything but images is network-first below). game.js
+// and style.css are cached under the exact ?v=<build> URLs index.html asks for,
+// so the copy can only ever be this build's — and the app still boots when it
+// is launched while the server is down, instead of a bare unstyled page.
+const ASSETS = ['/', '/index.html', '/manifest.json', '/game.js?v=__BUILD__', '/style.css?v=__BUILD__'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)));
@@ -45,9 +46,16 @@ self.addEventListener('fetch', (e) => {
       })
     );
   } else {
-    // Network-first for everything else
+    // Network-first for everything else. Same-origin answers are kept as the
+    // offline fallback (e.g. the character list), one copy per URL.
     e.respondWith(
-      fetch(e.request).catch(() => caches.match(e.request))
+      fetch(e.request).then(response => {
+        if (response.ok && url.origin === self.location.origin) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(e.request, clone));
+        }
+        return response;
+      }).catch(() => caches.match(e.request))
     );
   }
 });

@@ -22,7 +22,7 @@ function freePort() {
 // Starts server.js as a child process. Timings default to short values so the
 // suite runs in seconds; pass env to override.
 async function startServer(env = {}) {
-  const port = await freePort();
+  const port = env.PORT ? Number(env.PORT) : await freePort(); // PORT: restart on the same address
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
     env: {
